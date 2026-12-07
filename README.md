@@ -11,6 +11,8 @@ Use it on a single device with no account at all, or **sign in to sync across al
 - **Today dashboard:** progress ring, week strip, quick +/- controls, streaks, last-7-days dots, confetti when you finish everything
 - **Insights:** completion rate vs. the previous period, perfect days, streaks, completion by tracker, a GitHub-style year heatmap, trend charts, day-of-week patterns, and a data-table view (7D / 30D / 90D / 1Y)
 - **Smart insights:** a daily message on Today, a written summary on Insights and a write-up for each tracker, all generated on-device from your own data (nothing is sent anywhere) and revealed with a typing effect
+- **Built-in timer:** start a timer on any duration tracker; it keeps counting if you close the app and logs the minutes when you stop
+- **Daily reminders:** an optional push notification at your chosen time, only when something is still left to log (needs an account; see *Set up reminders*)
 - **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for the daily insight, celebrations and haptics
 - **Accounts & live sync (optional):** email/password (or Google) sign-in through Supabase. Changes on one device show up on your others in real time. It keeps working offline and catches up when you reconnect.
 - **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, optional sample data (in Settings), erase
@@ -93,3 +95,15 @@ icons/                App icons (SVG + PNG + maskable + Apple touch)
 **Updating:** after editing any file, bump `VERSION` in `sw.js` so installed copies refresh their offline cache.
 
 **Adding a template:** append to `Store.TEMPLATES` in `js/store.js`.
+
+## Set up reminders (optional)
+
+Reminders are sent by a small Supabase Edge Function on a schedule. One-time setup:
+
+1. **Keys.** `js/config.js` holds the public push key (`vapidPublicKey`). The matching private key and a scheduler password are in your local `.secrets/push-secrets.txt` (never committed).
+2. **Secrets.** Supabase → Edge Functions → Secrets: add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `REMINDER_CRON_SECRET` from that file. Optionally add `VAPID_SUBJECT` = `mailto:you@example.com`.
+3. **Function.** Supabase → Edge Functions → Deploy a new function → Via editor. Name it `send-reminders`, paste `supabase/functions/send-reminders/index.ts`, deploy. Then open the function's settings and turn **off** "Verify JWT" (the function checks its own callers).
+   With the CLI instead: `supabase functions deploy send-reminders --no-verify-jwt`.
+4. **Database.** Open `supabase/reminders.sql`, replace `PASTE_REMINDER_CRON_SECRET_HERE` with your `REMINDER_CRON_SECRET`, and run it in the SQL Editor.
+5. **Try it.** In the app: Settings → Reminders → turn on → **Send test**. On iPhone, add Lifelogs to the Home Screen first.
+

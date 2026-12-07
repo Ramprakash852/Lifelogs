@@ -17,4 +17,8 @@ window.PULSE_CONFIG = {
 
   // Set to true after enabling Google under Authentication → Sign In / Providers
   googleSignIn: true,
+
+  // Daily reminders (Web Push). PUBLIC half of the VAPID key pair; the private half lives only
+  // in Supabase Edge Function secrets. Leave empty to hide the Reminders section.
+  vapidPublicKey: 'BDoY4kjL6gK74ayfLoqvfUzBVpQO54vnOeFvSO0w6H2B98JagF-CcBYklIEwZvorwzT71_pen92jzxlYSbgEbBA',
 };

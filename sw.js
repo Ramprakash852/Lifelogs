@@ -1,6 +1,6 @@
 /* Lifelogs service worker — offline-first app shell.
    Bump VERSION whenever you change any app file so clients pick up the update. */
-const VERSION = 'lifelogs-v1.4.0';
+const VERSION = 'lifelogs-v1.5.0';
 const SHELL = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const SHELL = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png',
+  './icons/badge-96.png',
 ];
 
 self.addEventListener('install', (e) => {
@@ -59,4 +60,39 @@ self.addEventListener('fetch', (e) => {
           (req.mode === 'navigate' ? cache.match('./index.html') : Response.error());
       })
   );
+});
+
+// ---------------------------------------------------------------------------
+// Daily reminders (Web Push). The server sends {title, body}; tapping the
+// notification opens (or focuses) Lifelogs on the Today screen.
+// ---------------------------------------------------------------------------
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
+  const title = typeof d.title === 'string' && d.title ? d.title.slice(0, 120) : 'Lifelogs';
+  const body = typeof d.body === 'string' && d.body ? d.body.slice(0, 400) : 'Time for your daily check-in.';
+  e.waitUntil(self.registration.showNotification(title, {
+    body,
+    icon: 'icons/icon-192.png?v=2',
+    badge: 'icons/badge-96.png',
+    tag: typeof d.tag === 'string' ? d.tag.slice(0, 64) : 'lifelogs',
+    renotify: true,
+    data: { url: './index.html#today' },
+  }));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL('./index.html#today', self.registration.scope).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if (w.url.startsWith(self.registration.scope)) {
+        await w.focus();
+        try { await w.navigate(url); } catch (_) { /* focusing is enough */ }
+        return;
+      }
+    }
+    await self.clients.openWindow(url);
+  })());
 });

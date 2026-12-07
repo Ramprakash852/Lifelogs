@@ -298,7 +298,7 @@
             <button class="round-btn round-btn--primary" data-action="inc" aria-label="Add ${step} minutes">+</button>
           </div>
           <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${tgt}" aria-valuenow="${n}"><span style="width:${Math.min(100, (n / tgt) * 100)}%"></span></div>
-          <div class="chips">${quick.map((q) => `<button class="chip" data-action="add" data-amount="${q}">+${fmtDuration(q)}</button>`).join('')}</div>`;
+          ${timerHTML(t, k, quick)}`;
         break;
       }
       case 'number': {
@@ -938,6 +938,7 @@
       ${pageHead('Settings', 'Make Lifelogs feel like yours.')}
       <div class="settings">
         <section class="card" id="account">${accountHTML()}</section>
+        ${remindersHTML()}
 
         <section class="card">
           <h2>Profile</h2>
@@ -1312,6 +1313,7 @@
       if (e.target.closest('[data-yes]')) {
         const wipe = $('#soWipe', modal).checked;
         closeModal();
+        if (reminders.get().on) await disableReminders().catch(() => {});
         await Y.signOut({ wipe });
         selected = d.todayKey();
         render();
@@ -1355,6 +1357,10 @@
       case 'go-today': selected = d.todayKey(); render(); break;
       case 'new-tracker': openEditor(); break;
       case 'demo': loadDemo(); break;
+      case 'timer-start': startTimer(t); break;
+      case 'timer-stop': stopTimer(t); break;
+      case 'timer-cancel': cancelTimer(t); break;
+      case 'reminder-test': testReminder(el); break;
 
       /* Insights */
       case 'range': ui.range = Number(el.dataset.value); render(); break;
@@ -1424,6 +1430,8 @@
   view.addEventListener('change', (e) => {
     const el = e.target;
     const a = el.dataset.action;
+    if (a === 'reminder-toggle') return toggleReminder(el);
+    if (a === 'reminder-time') return changeReminderTime(el);
     if (a === 'number') {
       const id = el.closest('.tcard').dataset.id;
       const v = el.value === '' ? null : Number(el.value);
@@ -1529,6 +1537,252 @@
   window.addEventListener('pagehide', () => S.flush());
 
   /* ======================================================================
+     Built-in timer (duration trackers)
+     Timers are stored as start timestamps on this device, so they keep counting
+     while the app is closed and survive reloads. The screen stays awake while a
+     timer runs and Lifelogs is open.
+     ====================================================================== */
+  const TIMERS_KEY = 'lifelogs.timers';
+  const timers = {
+    all() {
+      try {
+        const o = JSON.parse(localStorage.getItem(TIMERS_KEY) || '{}');
+        const out = {};
+        for (const id of Object.keys(o || {})) {
+          const x = o[id];
+          if (S.tracker(id) && x && Number.isFinite(x.start) && x.start <= Date.now() && S.clean.isDayKey(x.day)) out[id] = { start: x.start, day: x.day };
+        }
+        return out;
+      } catch (_) { return {}; }
+    },
+    save(o) { try { localStorage.setItem(TIMERS_KEY, JSON.stringify(o)); } catch (_) {} },
+  };
+  function fmtClock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+  }
+  function timerHTML(t, k, quick) {
+    const tm = timers.all()[t.id];
+    if (tm) {
+      return `<div class="timer" role="group" aria-label="${esc(t.name)} timer">
+          <span class="timer__dot" aria-hidden="true"></span>
+          <strong class="timer__clock" data-timer-for="${t.id}">${fmtClock(Date.now() - tm.start)}</strong>
+          ${tm.day !== k ? `<span class="timer__note">for ${esc(C.shortDate(tm.day))}</span>` : ''}
+          <span class="spacer"></span>
+          <button class="btn btn--ghost btn--icon btn--sm" data-action="timer-cancel" aria-label="Discard timer" title="Discard">${icon('close')}</button>
+          <button class="btn btn--sm" data-action="timer-stop">Stop &amp; log</button>
+        </div>`;
+    }
+    const chips = quick.map((q) => `<button class="chip" data-action="add" data-amount="${q}">+${fmtDuration(q)}</button>`).join('');
+    const start = k === d.todayKey() ? `<button class="chip chip--timer" data-action="timer-start" aria-label="Start a timer for ${esc(t.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>Timer</button>` : '';
+    return `<div class="chips">${chips}${start}</div>`;
+  }
+  function startTimer(t) {
+    if (!t) return;
+    const all = timers.all();
+    all[t.id] = { start: Date.now(), day: d.todayKey() };
+    timers.save(all);
+    refreshCard(t.id);
+    syncWakeLock(); tickTimers();
+    if (S.settings.haptics && navigator.vibrate) navigator.vibrate(8);
+  }
+  async function stopTimer(t) {
+    const all = timers.all(), tm = t && all[t.id];
+    if (!tm) return;
+    const ms = Date.now() - tm.start;
+    if (ms < 30000) {
+      delete all[t.id]; timers.save(all); refreshCard(t.id); syncWakeLock(); tickTimers();
+      return toast('Timer was under 30 seconds, so nothing was logged');
+    }
+    const min = Math.max(1, Math.round(ms / 60000));
+    if (min > 6 * 60 && !(await confirmDialog({ title: 'Log the whole timer?', message: `This timer has been running for <strong>${esc(fmtDuration(min))}</strong>. Log all of it to ${esc(t.name)}?`, ok: 'Log it' }))) return;
+    const fresh = timers.all();
+    delete fresh[t.id]; timers.save(fresh);
+    const total = round2((Number(S.get(tm.day, t.id)) || 0) + min);
+    if (tm.day === selected) log(t.id, total);
+    else { S.set(tm.day, t.id, total); render({ quiet: true }); }
+    syncWakeLock(); tickTimers();
+    toast(`Logged ${fmtDuration(min)} of ${t.name}`);
+  }
+  async function cancelTimer(t) {
+    const tm = t && timers.all()[t.id];
+    if (!tm) return;
+    if (!(await confirmDialog({ title: 'Discard timer?', message: `<strong>${esc(fmtClock(Date.now() - tm.start))}</strong> of ${esc(t.name)} won’t be logged.`, ok: 'Discard', danger: true }))) return;
+    const all = timers.all(); delete all[t.id]; timers.save(all);
+    refreshCard(t.id); syncWakeLock(); tickTimers();
+  }
+  function tickTimers() {
+    const all = timers.all(), ids = Object.keys(all);
+    for (const el of $$('[data-timer-for]', view)) {
+      const tm = all[el.dataset.timerFor];
+      if (tm) el.textContent = fmtClock(Date.now() - tm.start);
+    }
+    const pill = $('#timerPill');
+    if (pill) {
+      if (ids.length) {
+        const first = all[ids[0]], tr = S.tracker(ids[0]);
+        pill.textContent = `⏱ ${fmtClock(Date.now() - first.start)} · ${tr ? tr.name : ''}${ids.length > 1 ? ` +${ids.length - 1}` : ''}`;
+        pill.hidden = false;
+      } else pill.hidden = true;
+    }
+  }
+  setInterval(tickTimers, 1000);
+  // Keep the screen awake while a timer runs (re-acquired when the app comes back to the front).
+  let wakeLock = null;
+  async function syncWakeLock() {
+    const want = Object.keys(timers.all()).length > 0 && document.visibilityState === 'visible';
+    try {
+      if (want && !wakeLock && 'wakeLock' in navigator) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!want && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (_) { wakeLock = null; }
+  }
+  document.addEventListener('visibilitychange', () => { syncWakeLock(); tickTimers(); });
+  window.addEventListener('storage', (e) => { if (e.key === TIMERS_KEY) { if (route === 'today') render({ quiet: true }); tickTimers(); syncWakeLock(); } });
+
+  /* ======================================================================
+     Daily reminders (Web Push)
+     This device subscribes with the browser's push service and stores the
+     subscription in Supabase (table lifelogs_push). A scheduled Edge Function
+     checks the account's synced data at the chosen time and only notifies
+     when something is still left to log.
+     ====================================================================== */
+  const VAPID_KEY = (window.PULSE_CONFIG || {}).vapidPublicKey || '';
+  const REMINDERS_KEY = 'lifelogs.reminders';
+  const reminders = {
+    get() {
+      try {
+        const o = JSON.parse(localStorage.getItem(REMINDERS_KEY) || '{}');
+        return { on: o.on === true, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(o.time) ? o.time : '20:00' };
+      } catch (_) { return { on: false, time: '20:00' }; }
+    },
+    save(v) { try { localStorage.setItem(REMINDERS_KEY, JSON.stringify(v)); } catch (_) {} },
+  };
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const pushAvailable = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const localTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (_) { return 'UTC'; } };
+  function keyBytes(b64) {
+    const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4));
+    return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  }
+  async function currentSubscription({ create = false } = {}) {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    // A subscription made with a different key can't receive our pushes → replace it.
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const have = new Uint8Array(sub.options.applicationServerKey), want = keyBytes(VAPID_KEY);
+      if (have.length !== want.length || have.some((b, i) => b !== want[i])) { await sub.unsubscribe().catch(() => {}); sub = null; }
+    }
+    if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
+    return sub;
+  }
+  async function saveSubscription(sub, time, { resetToday = false } = {}) {
+    const j = sub.toJSON();
+    const row = { user_id: Y.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, remind_at: time, tz: localTz() };
+    if (resetToday) row.last_sent_on = null;
+    const { error } = await Y.client.from('lifelogs_push').upsert(row, { onConflict: 'endpoint' });
+    if (error) throw error;
+  }
+  async function enableReminders(time) {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error(perm === 'denied' ? 'blocked' : 'dismissed');
+    let sub = await currentSubscription({ create: true });
+    try { await saveSubscription(sub, time, { resetToday: true }); }
+    catch (err) {
+      // This browser's subscription may still be registered to another account → start fresh.
+      await sub.unsubscribe().catch(() => {});
+      sub = await currentSubscription({ create: true });
+      await saveSubscription(sub, time, { resetToday: true });
+    }
+    reminders.save({ on: true, time });
+  }
+  async function disableReminders() {
+    const sub = await currentSubscription().catch(() => null);
+    if (sub) {
+      if (signedIn()) await Y.client.from('lifelogs_push').delete().eq('endpoint', sub.endpoint);
+      await sub.unsubscribe().catch(() => {});
+    }
+    reminders.save({ ...reminders.get(), on: false });
+  }
+  /** On start-up and sign-in: keep the server copy current (time zone changes, renewed subscriptions). */
+  async function refreshReminders() {
+    const r = reminders.get();
+    if (!r.on || !VAPID_KEY || !pushAvailable() || !signedIn()) return;
+    if (Notification.permission !== 'granted') { reminders.save({ ...r, on: false }); return; }
+    try { await saveSubscription(await currentSubscription({ create: true }), r.time); } catch (err) { console.warn('Lifelogs reminders:', err); }
+  }
+
+  function remindersHTML() {
+    if (!VAPID_KEY || !Y || !Y.available) return '';
+    const r = reminders.get();
+    const head = '<h2>Reminders</h2>';
+    const note = (html) => `<section class="card" id="reminders">${head}<p class="muted">${html}</p></section>`;
+    if (isIOS() && !isStandalone()) {
+      return note('On iPhone and iPad, reminders work once Lifelogs is on your Home Screen. Tap <strong>Share</strong> → <strong>Add to Home Screen</strong>, then open Lifelogs from there and come back to this page.');
+    }
+    if (!pushAvailable()) return note('This browser can’t show notifications. Try Chrome, Edge, Firefox or Safari.');
+    if (!signedIn()) {
+      return `<section class="card" id="reminders">${head}
+        <div class="setting"><div class="setting__text"><strong>Daily reminder</strong><span>Sign in to get a nudge when something is still left to log. Reminders come from your account, so they work even when Lifelogs is closed.</span></div>
+        <button class="btn btn--sm" data-action="auth">Sign in</button></div></section>`;
+    }
+    if (Notification.permission === 'denied') {
+      return note('Notifications are blocked for Lifelogs. Allow them in your browser’s site settings (or your phone’s notification settings), then reload this page.');
+    }
+    return `<section class="card" id="reminders">${head}
+      <div class="setting"><div class="setting__text"><strong>Daily reminder</strong><span>One nudge a day at your chosen time, only if something is still left to log. Works even when Lifelogs is closed.</span></div>
+        <label class="switch"><input type="checkbox" data-action="reminder-toggle" ${r.on ? 'checked' : ''}><span class="track"></span><span class="sr-only">Daily reminder</span></label></div>
+      <div class="setting"><div class="setting__text"><strong>Time</strong><span>Your local time · ${esc(localTz())}</span></div>
+        <input class="input input--time" type="time" data-action="reminder-time" value="${r.time}" aria-label="Reminder time" ${r.on ? '' : 'disabled'}></div>
+      ${r.on ? `<div class="setting"><div class="setting__text"><strong>Test it</strong><span>Sends a notification to your devices right now</span></div>
+        <button class="btn btn--ghost btn--sm" data-action="reminder-test">Send test</button></div>` : ''}
+    </section>`;
+  }
+  async function toggleReminder(el) {
+    el.disabled = true;
+    const time = reminders.get().time;
+    try {
+      if (el.checked) {
+        await enableReminders(time);
+        toast(`Reminders on. You’ll get a nudge at ${time} when something’s left to log.`);
+      } else {
+        await disableReminders();
+        toast('Reminders off');
+      }
+    } catch (err) {
+      const m = err && err.message;
+      toast(m === 'blocked' ? 'Notifications are blocked for Lifelogs. Allow them in your browser or phone settings.'
+        : m === 'dismissed' ? 'Reminders need permission to show notifications.'
+          : 'Couldn’t update reminders. Check your connection and try again.');
+      if (m !== 'blocked' && m !== 'dismissed') console.warn('Lifelogs reminders:', err);
+    }
+    if (route === 'settings') render({ quiet: true });
+  }
+  async function changeReminderTime(el) {
+    const time = el.value;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return;
+    reminders.save({ ...reminders.get(), time });
+    try {
+      const sub = await currentSubscription({ create: true });
+      await saveSubscription(sub, time, { resetToday: true });
+      toast(`Reminder moved to ${time}`);
+    } catch (err) { console.warn('Lifelogs reminders:', err); toast('Couldn’t save the new time. Check your connection and try again.'); }
+  }
+  async function testReminder(el) {
+    el.disabled = true;
+    try {
+      const { data, error } = await Y.client.functions.invoke('send-reminders', { body: { test: true } });
+      if (error) throw error;
+      toast(data && data.sent ? `Test sent to ${data.sent === 1 ? 'this device' : data.sent + ' devices'}. It should arrive in a few seconds.` : 'No devices are registered. Turn reminders off and on again.');
+    } catch (err) {
+      console.warn('Lifelogs reminders:', err);
+      toast('Couldn’t reach the reminder service. Is the send-reminders function deployed?');
+    } finally { el.disabled = false; }
+  }
+
+  /* ======================================================================
      PWA: install prompt + offline service worker
      ====================================================================== */
   let deferredInstall = null;
@@ -1559,7 +1813,12 @@
   if (Y) {
     Y.onFirstSyncConflict = chooseFirstSync;
     Y.onRecovery = () => openNewPassword(true);
-    Y.onChange(updateSyncUI);
+    let lastUser = null;
+    Y.onChange((info) => {
+      updateSyncUI(info);
+      const uid = info.user ? info.user.id : null;
+      if (uid !== lastUser) { lastUser = uid; if (uid) refreshReminders(); if (route === 'settings') render({ quiet: true }); }
+    });
     $('#syncChip').addEventListener('click', () => { location.hash = 'settings'; });
     Y.init();
     updateSyncUI();
@@ -1567,6 +1826,8 @@
   }
   C.initHover($('#tooltip'));
   initDrag();
+  tickTimers();
+  syncWakeLock();
   window.addEventListener('hashchange', navigate);
   navigate();
 

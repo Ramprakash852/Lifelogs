@@ -343,6 +343,8 @@
     get configured() { return configured; },
     get available() { return available; },
     get user() { return user; },
+    /** The Supabase client (for features like reminders); null when sync isn't available. */
+    get client() { return client; },
     googleEnabled: !!cfg.googleSignIn,
     onFirstSyncConflict: null,   // async ({localTrackers, remoteTrackers}) => 'merge' | 'replace'
     onRecovery: null,            // called when a password-reset link was opened
