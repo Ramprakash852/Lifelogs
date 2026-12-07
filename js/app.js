@@ -1,0 +1,1512 @@
+/* =========================================================================
+   Lifelogs — app shell, views & interactions
+   ========================================================================= */
+(function () {
+  'use strict';
+
+  const S = window.PulseStore;
+  const C = window.PulseCharts;
+  const { esc } = C;
+  const d = S.dates;
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const view = $('#view');
+  const modal = $('#modal');
+
+  const FACES = ['😞', '😕', '😐', '🙂', '😄'];
+  const FACE_LABELS = ['Awful', 'Meh', 'Okay', 'Good', 'Great'];
+  const COLOR_NAMES = ['Blue', 'Orange', 'Aqua', 'Yellow', 'Pink', 'Green', 'Violet', 'Red'];
+  const EMOJIS = ('✨ 💧 🏋️ 🏃 🚶 🚴 🧘 🤸 🏊 ⚽ 🎾 🧗 📚 📖 📝 ✍️ 🎓 💻 🧠 🎯 🎨 🎸 🎹 🎧 📷 🌱 🌳 🌤️ 🌙 😴 ☀️ ⚡ ❤️ 😊 🙏 💊 🍎 🥗 🥦 🍬 ☕ 🍷 🚭 📵 💰 💸 🧹 🧺 🐶 🐱 👪 💬 📞 🧴 🦷 ⚖️ 👟 🔥 ⭐ 🏆 ⏰ 📅 ✅')
+    .split(' ');
+  const QUOTES = [
+    'Small steps every day add up to big change.',
+    'You don’t have to be perfect — just consistent.',
+    'Progress, not perfection.',
+    'Show up today. Future you is watching.',
+    'One good day is a seed. A streak is a garden.',
+    'Momentum loves a tiny start.',
+    'Make it easy, make it obvious, make it yours.',
+    'The best time to start was yesterday. The next best is now.',
+    'Track it, see it, grow it.',
+    'Missed a day? Never miss two.',
+    'Your habits are votes for who you want to be.',
+    'Be proud of the little wins.',
+  ];
+
+  let route = 'today';
+  let selected = d.todayKey();
+  let lastToday = d.todayKey();
+  const ui = { range: 30, detailId: null, showTable: false, showArchived: false };
+
+  /* ======================================================================
+     Formatting
+     ====================================================================== */
+  const fmtDuration = (m) => {
+    m = Math.round(Number(m) || 0);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60), r = m % 60;
+    return r ? `${h}h ${r}m` : `${h}h`;
+  };
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  function fmtValue(t, v) {
+    if (v == null || v === '') return '—';
+    switch (t.type) {
+      case 'check': return v ? 'Done' : 'Not done';
+      case 'count': return `${C.compact(Number(v))}${t.unit ? ' ' + t.unit : ''}`;
+      case 'duration': return fmtDuration(v);
+      case 'number': return `${C.compact(Number(v))}${t.unit ? ' ' + t.unit : ''}`;
+      case 'rating': return `${FACES[v - 1] || ''} ${FACE_LABELS[v - 1] || v} (${v}/5)`;
+      case 'note': { const s = String(v); return s.length > 80 ? s.slice(0, 80) + '…' : s; }
+      default: return String(v);
+    }
+  }
+  function scheduleText(t) {
+    const days = t.days || [];
+    if (!days.length || days.length === 7) return 'Every day';
+    const set = [...days].sort().join(',');
+    if (set === '1,2,3,4,5') return 'Weekdays';
+    if (set === '0,6') return 'Weekends';
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    return order.filter((x) => days.includes(x)).map((x) => C.DOW[x]).join(', ');
+  }
+  function goalText(t) {
+    switch (t.type) {
+      case 'count': return `Goal ${t.target} ${t.unit || ''}`.trim();
+      case 'duration': return `Goal ${fmtDuration(t.target)}`;
+      case 'number': return t.unit ? `Measured in ${t.unit}` : 'Measurement';
+      case 'rating': return 'Rate 1–5';
+      case 'note': return 'Daily journal';
+      default: return 'Daily habit';
+    }
+  }
+  const colorStyle = (t) => `--tc:var(--c${t.color});--on-tc:var(--on-c${t.color})`;
+  function greeting() {
+    const h = new Date().getHours();
+    const part = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    const name = S.settings.name.trim();
+    return name ? `${part}, ${esc(name)}` : part;
+  }
+  const quoteFor = (k) => QUOTES[(d.diffDays('2024-01-01', k) % QUOTES.length + QUOTES.length) % QUOTES.length];
+  const icon = (name) => ({
+    check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+    left: '<svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>',
+    right: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>',
+    archive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg>',
+    unarchive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M12 17v-5m-2.5 2.5L12 12l2.5 2.5"/></svg>',
+    trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
+    close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    grip: '<svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>',
+    download: '<svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>',
+    upload: '<svg viewBox="0 0 24 24"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg>',
+    calendar: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/></svg>',
+    sparkle: '<svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M6 18l2.5-2.5m7-7L18 6"/></svg>',
+  }[name] || '');
+
+  /* ======================================================================
+     Theme & settings application
+     ====================================================================== */
+  function applySettings() {
+    const s = S.settings, root = document.documentElement;
+    if (s.theme === 'auto') delete root.dataset.theme; else root.dataset.theme = s.theme;
+    root.dataset.accent = s.accent;
+    root.dataset.density = s.density;
+    requestAnimationFrame(() => {
+      const accent = getComputedStyle(root).getPropertyValue('--accent').trim();
+      const meta = $('meta[name="theme-color"]');
+      if (meta && accent) meta.setAttribute('content', getComputedStyle(root).getPropertyValue('--surface').trim() || accent);
+    });
+  }
+
+  /* ======================================================================
+     Router
+     ====================================================================== */
+  const ROUTES = { today: renderToday, insights: renderInsights, trackers: renderTrackers, settings: renderSettings };
+  function navigate() {
+    const r = (location.hash || '#today').slice(1);
+    route = ROUTES[r] ? r : 'today';
+    $$('.nav__link').forEach((a) => { if (a.dataset.route === route) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    render();
+  }
+  function render({ quiet = false } = {}) {
+    C.unmountAll();
+    $('#tooltip').hidden = true;
+    if (quiet) view.style.animation = 'none';
+    else { view.style.animation = 'none'; void view.offsetWidth; view.style.animation = ''; }
+    ROUTES[route]();
+    document.title = `${route[0].toUpperCase() + route.slice(1)} · Lifelogs`;
+  }
+
+  /* ======================================================================
+     TODAY
+     ====================================================================== */
+  function renderToday() {
+    const trackers = S.trackers();
+    const isToday = selected === d.todayKey();
+    const dateObj = d.fromKey(selected);
+    const dateLabel = dateObj.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+
+    if (!trackers.length) {
+      view.innerHTML = `
+        ${heroHTML(isToday, dateLabel)}
+        <div class="empty">
+          <div class="emoji">🌱</div>
+          <h2>Start tracking what matters</h2>
+          <p>Create your own trackers — habits, counters, durations, moods, measurements or journals — or explore Lifelogs with sample data.</p>
+          <div class="row">
+            <button class="btn" data-action="new-tracker">${icon('plus')} Create a tracker</button>
+            <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Try with sample data</button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const sorted = [...trackers].sort((a, b) => Number(S.isScheduled(b, selected)) - Number(S.isScheduled(a, selected)));
+    const rest = sorted.filter((t) => !S.isScheduled(t, selected));
+    const due = sorted.filter((t) => S.isScheduled(t, selected));
+
+    view.innerHTML = `
+      ${heroHTML(isToday, dateLabel)}
+      <div class="week" id="week">${weekHTML()}</div>
+      <div class="section-title">
+        <h2>${isToday ? 'Today’s trackers' : 'Trackers'}</h2>
+        <span><button class="btn btn--ghost btn--sm" data-action="new-tracker">${icon('plus')} New</button></span>
+      </div>
+      <div class="trackers-grid" id="cards">${due.map((t) => cardHTML(t, selected)).join('')}</div>
+      ${rest.length ? `<div class="section-title"><h2>Rest day</h2><span>Not scheduled ${isToday ? 'today' : 'this day'}</span></div>
+      <div class="trackers-grid">${rest.map((t) => cardHTML(t, selected)).join('')}</div>` : ''}
+    `;
+  }
+
+  function heroHTML(isToday, dateLabel) {
+    const p = S.dayProgress(selected);
+    const pct = Math.round(p.pct * 100);
+    return `
+      <section class="hero" id="hero">
+        <div>
+          <div class="hero__date">${esc(dateLabel)}</div>
+          <h1>${isToday ? greeting() : 'Looking back'}</h1>
+          ${isToday
+            ? (S.settings.quotes ? `<p class="hero__quote">“${esc(quoteFor(selected))}”</p>` : '')
+            : `<p class="hero__quote" style="font-style:normal">You’re editing a past day. <button class="btn btn--ghost btn--sm" data-action="go-today">Back to today</button></p>`}
+        </div>
+        <div class="hero__ring" role="img" aria-label="${p.done} of ${p.total} trackers complete">
+          ${C.ring(p.pct)}
+          <div class="hero__ring-label"><strong>${p.total ? pct + '%' : '—'}</strong><span>${p.done}/${p.total} done</span></div>
+        </div>
+      </section>`;
+  }
+
+  function weekHTML() {
+    const ws = S.settings.weekStart;
+    const today = d.todayKey();
+    let start = d.addDays(selected, -((d.weekday(selected) - ws + 7) % 7));
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const k = d.addDays(start, i);
+      const p = S.dayProgress(k);
+      const future = k > today;
+      const dateObj = d.fromKey(k);
+      days.push(`
+        <button class="day-pill${k === today ? ' is-today' : ''}${future ? ' is-future' : ''}" data-action="pick-day" data-key="${k}"
+          ${k === selected ? 'aria-current="date"' : ''} ${future ? 'disabled' : ''}
+          aria-label="${esc(C.longDate(k))}${future ? '' : `, ${Math.round(p.pct * 100)}% complete`}">
+          <span class="dow">${C.DOW[dateObj.getDay()]}</span>
+          <span class="num">${dateObj.getDate()}</span>
+          <svg class="mini-ring" viewBox="0 0 26 26" aria-hidden="true">
+            <circle class="track" cx="13" cy="13" r="10" fill="none" stroke-width="3.5"/>
+            ${p.pct > 0 && !future ? `<circle class="bar" cx="13" cy="13" r="10" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${2 * Math.PI * 10}" stroke-dashoffset="${2 * Math.PI * 10 * (1 - p.pct)}"/>` : ''}
+          </svg>
+        </button>`);
+    }
+    const canNext = d.addDays(start, 7) <= today;
+    return `
+      <button class="btn btn--ghost btn--icon btn--sm" data-action="week-prev" aria-label="Previous week">${icon('left')}</button>
+      <div class="week__days">${days.join('')}</div>
+      <button class="btn btn--ghost btn--icon btn--sm" data-action="week-next" aria-label="Next week" ${canNext ? '' : 'disabled'}>${icon('right')}</button>
+      <label class="btn btn--ghost btn--icon btn--sm" style="position:relative" aria-label="Jump to date">${icon('calendar')}
+        <input type="date" data-action="jump-date" max="${today}" value="${selected}" style="position:absolute;inset:0;opacity:0;cursor:pointer;width:100%">
+      </label>`;
+  }
+
+  function cardHTML(t, k) {
+    const v = S.get(k, t.id);
+    const done = S.isDone(t, v);
+    const sched = S.isScheduled(t, k);
+    const st = S.streak(t, k);
+    const name = esc(t.name);
+    let body = '', headExtra = '';
+
+    switch (t.type) {
+      case 'check':
+        headExtra = `<button class="tcard__check" data-action="toggle" aria-pressed="${done}" aria-label="Mark ${name} as ${done ? 'not done' : 'done'}">${icon('check')}</button>`;
+        break;
+      case 'count': {
+        const n = Number(v) || 0, tgt = Number(t.target) || 1;
+        body = `
+          <div class="counter">
+            <button class="round-btn" data-action="dec" aria-label="Decrease ${name}" ${n <= 0 ? 'disabled' : ''}>−</button>
+            <div class="counter__value" aria-live="polite"><strong>${C.compact(n)}</strong> <span>/ ${C.compact(tgt)} ${esc(t.unit || '')}</span></div>
+            <button class="round-btn round-btn--primary" data-action="inc" aria-label="Increase ${name}">+</button>
+          </div>
+          <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${tgt}" aria-valuenow="${n}"><span style="width:${Math.min(100, (n / tgt) * 100)}%"></span></div>`;
+        break;
+      }
+      case 'duration': {
+        const n = Number(v) || 0, tgt = Number(t.target) || 1, step = Number(t.step) || 5;
+        const quick = step < 5 ? [5, 15, 30] : [...new Set([step, step * 3, step * 6].map((x) => Math.round(x)))];
+        body = `
+          <div class="counter">
+            <button class="round-btn" data-action="dec" aria-label="Remove ${step} minutes" ${n <= 0 ? 'disabled' : ''}>−</button>
+            <div class="counter__value" aria-live="polite"><strong>${fmtDuration(n)}</strong> <span>/ ${fmtDuration(tgt)}</span></div>
+            <button class="round-btn round-btn--primary" data-action="inc" aria-label="Add ${step} minutes">+</button>
+          </div>
+          <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${tgt}" aria-valuenow="${n}"><span style="width:${Math.min(100, (n / tgt) * 100)}%"></span></div>
+          <div class="chips">${quick.map((q) => `<button class="chip" data-action="add" data-amount="${q}">+${fmtDuration(q)}</button>`).join('')}</div>`;
+        break;
+      }
+      case 'number': {
+        const prev = previousValue(t, k);
+        const step = Number(t.step) || 1;
+        body = `
+          <div class="counter">
+            <button class="round-btn" data-action="num-step" data-dir="-1" aria-label="Decrease by ${step}">−</button>
+            <input class="input" type="number" inputmode="decimal" step="any" data-action="number" value="${v ?? ''}"
+              placeholder="${prev ? esc(String(prev.value)) : 'Enter value'}" aria-label="${name} value" style="text-align:center;font-size:20px;font-weight:650">
+            <button class="round-btn round-btn--primary" data-action="num-step" data-dir="1" aria-label="Increase by ${step}">+</button>
+          </div>
+          <div class="tcard__meta">${prev ? `Previous: ${esc(fmtValue(t, prev.value))} · ${esc(C.shortDate(prev.key))}${v != null ? deltaText(t, Number(v) - Number(prev.value)) : ''}` : esc(t.unit ? `Unit: ${t.unit}` : 'No previous entries')}</div>`;
+        break;
+      }
+      case 'rating':
+        body = `<div class="rating" role="group" aria-label="${name} rating">${FACES.map((f, i) => `
+          <button data-action="rate" data-value="${i + 1}" aria-pressed="${Number(v) === i + 1}" aria-label="${FACE_LABELS[i]}" title="${FACE_LABELS[i]}">${f}</button>`).join('')}</div>`;
+        break;
+      case 'note':
+        body = `<textarea class="note-input" data-action="note" placeholder="How was your day? What did you learn?" aria-label="${name} entry">${esc(v || '')}</textarea>
+          <div class="note-status" data-status></div>`;
+        break;
+    }
+
+    const dots = [];
+    for (let i = 6; i >= 0; i--) {
+      const kk = d.addDays(k, -i);
+      const dn = S.isDone(t, S.get(kk, t.id));
+      dots.push(`<i title="${esc(C.shortDate(kk))}: ${dn ? 'done' : 'not done'}" style="width:8px;height:8px;border-radius:50%;display:inline-block;background:${dn ? 'var(--tc)' : 'var(--surface-3)'}"></i>`);
+    }
+
+    return `
+      <article class="tcard${done ? ' is-done' : ''}${sched ? '' : ' tcard--off'}" data-id="${t.id}" style="${colorStyle(t)}">
+        <div class="tcard__head">
+          <div class="tcard__icon" aria-hidden="true">${esc(t.icon || '✨')}</div>
+          <div class="tcard__title">
+            <h3>${name}</h3>
+            <div class="tcard__meta"><span>${esc(goalText(t))}</span>${sched ? '' : '<span class="off-day-tag">Rest day</span>'}</div>
+          </div>
+          ${headExtra}
+        </div>
+        ${body}
+        <div class="tcard__foot">
+          <span class="streak${st.current >= 3 ? ' is-hot' : ''}" title="Best streak: ${st.best}">${st.current >= 3 ? '🔥' : '⚡'} ${st.current ? plural(st.current, 'day') + ' streak' : 'Start a streak'}</span>
+          <span style="display:inline-flex;gap:4px" aria-label="Last 7 days">${dots.join('')}</span>
+        </div>
+      </article>`;
+  }
+
+  function deltaText(t, delta) {
+    if (!delta) return ' · no change';
+    const s = (delta > 0 ? '+' : '−') + C.compact(Math.abs(Math.round(delta * 100) / 100));
+    return ` · ${s}${t.unit ? ' ' + esc(t.unit) : ''}`;
+  }
+  function previousValue(t, k) {
+    const keys = Object.keys(S.state.entries).filter((x) => x < k).sort().reverse();
+    for (const kk of keys) { const v = S.get(kk, t.id); if (v != null && v !== '') return { key: kk, value: v }; }
+    return null;
+  }
+
+  function refreshCard(id) {
+    const el = $(`.tcard[data-id="${id}"]`, view);
+    const t = S.tracker(id);
+    if (!el || !t) return;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = cardHTML(t, selected).trim();
+    el.replaceWith(tpl.content.firstElementChild);
+  }
+  function refreshSummary() {
+    const hero = $('#hero', view);
+    if (hero) {
+      const p = S.dayProgress(selected);
+      $('.hero__ring-label', hero).innerHTML = `<strong>${p.total ? Math.round(p.pct * 100) + '%' : '—'}</strong><span>${p.done}/${p.total} done</span>`;
+      $('.hero__ring', hero).setAttribute('aria-label', `${p.done} of ${p.total} trackers complete`);
+      const bar = $('.hero__ring .bar', hero);
+      const c = Number(bar.getAttribute('stroke-dasharray'));
+      bar.setAttribute('stroke-dashoffset', c * (1 - p.pct));
+    }
+    const week = $('#week', view);
+    if (week) week.innerHTML = weekHTML();
+  }
+
+  /** Central logging function used by every control on the Today view. */
+  function log(id, value, { refresh = true } = {}) {
+    const before = S.dayProgress(selected);
+    const t = S.tracker(id);
+    const wasDone = t ? S.isDone(t, S.get(selected, id)) : false;
+    if (t && t.createdAt && selected < t.createdAt) S.updateTracker(id, { createdAt: selected });
+    S.set(selected, id, value);
+    if (refresh) refreshCard(id);
+    refreshSummary();
+    const after = S.dayProgress(selected);
+    if (S.settings.haptics && navigator.vibrate) navigator.vibrate(8);
+    if (after.total && after.pct === 1 && before.pct < 1) celebrate();
+    else if (t && !wasDone && S.isDone(t, value)) {
+      const st = S.streak(t, selected).current;
+      if ([7, 30, 50, 100, 365].includes(st) && selected === d.todayKey()) toast(`🔥 ${st}-day streak on ${t.name}!`);
+    }
+  }
+
+  function celebrate() {
+    if (!S.settings.celebrate) return;
+    toast(selected === d.todayKey() ? '🎉 Everything done for today — amazing!' : '🎉 That day is complete!');
+    confetti();
+  }
+
+  /* ======================================================================
+     INSIGHTS
+     ====================================================================== */
+  function renderInsights() {
+    const trackers = S.trackers();
+    if (!trackers.length) {
+      view.innerHTML = `${pageHead('Insights', 'Patterns, streaks and trends across everything you track.')}
+        <div class="empty"><div class="emoji">📈</div><h2>No data yet</h2>
+        <p>Create a tracker and log a few days — your insights will appear here.</p>
+        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} Create a tracker</button>
+        <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Try with sample data</button></div></div>`;
+      return;
+    }
+    if (!ui.detailId || !trackers.some((t) => t.id === ui.detailId)) ui.detailId = trackers[0].id;
+
+    const n = ui.range;
+    const to = d.todayKey(), from = d.addDays(to, -(n - 1));
+    const pTo = d.addDays(from, -1), pFrom = d.addDays(pTo, -(n - 1));
+    const measurable = trackers.filter((t) => t.type !== 'note');
+
+    const agg = (a, b) => measurable.reduce((acc, t) => { const r = S.rate(t, a, b); acc.done += r.done; acc.total += r.total; return acc; }, { done: 0, total: 0 });
+    const cur = agg(from, to), prev = agg(pFrom, pTo);
+    const curPct = cur.total ? cur.done / cur.total : 0;
+    const prevPct = prev.total ? prev.done / prev.total : null;
+
+    // daily completion series for the sparkline
+    const daily = [];
+    for (let k = from; k <= to; k = d.addDays(k, 1)) daily.push(S.dayProgress(k).pct * 100);
+    const sparkData = n > 90 ? chunk(daily, 7).map(avg) : daily;
+    let perfect = 0;
+    for (let k = from; k <= to; k = d.addDays(k, 1)) { const p = S.dayProgress(k); if (p.total && p.pct === 1) perfect++; }
+    let checkins = 0;
+    for (let k = from; k <= to; k = d.addDays(k, 1)) if (S.state.entries[k]) checkins += Object.keys(S.state.entries[k]).filter((id) => S.tracker(id) && !S.tracker(id).archived).length;
+    const streaks = trackers.map((t) => ({ t, s: S.streak(t) })).sort((a, b) => b.s.current - a.s.current);
+    const top = streaks[0];
+
+    const delta = prevPct == null || !prev.total ? '' :
+      (() => { const dp = Math.round((curPct - prevPct) * 100); return `<div class="stat__delta ${dp > 0 ? 'up' : dp < 0 ? 'down' : ''}">${dp > 0 ? '▲' : dp < 0 ? '▼' : '■'} ${Math.abs(dp)} pts vs previous ${n} days</div>`; })();
+
+    const rangeBtns = [[7, '7D'], [30, '30D'], [90, '90D'], [365, '1Y']]
+      .map(([v, l]) => `<button data-action="range" data-value="${v}" aria-pressed="${ui.range === v}">${l}</button>`).join('');
+
+    const breakdown = measurable.map((t) => ({ t, r: S.rate(t, from, to) })).sort((a, b) => b.r.pct - a.r.pct);
+
+    view.innerHTML = `
+      ${pageHead('Insights', 'Patterns, streaks and trends across everything you track.')}
+      <div class="filters">
+        <div class="seg" role="group" aria-label="Time range">${rangeBtns}</div>
+        <span class="muted" style="font-size:13.5px">${esc(C.shortDate(from))} – ${esc(C.shortDate(to))}</span>
+      </div>
+
+      <div class="grid grid--4">
+        <div class="card stat">
+          <span class="stat__label">Completion rate</span>
+          <span class="stat__value">${Math.round(curPct * 100)}%</span>
+          ${delta || `<div class="stat__delta">${cur.done} of ${cur.total} check-ins</div>`}
+          <div class="stat__spark chart" id="spark"></div>
+        </div>
+        <div class="card stat">
+          <span class="stat__label">Perfect days</span>
+          <span class="stat__value">${perfect}</span>
+          <div class="stat__delta">Every scheduled tracker done</div>
+        </div>
+        <div class="card stat">
+          <span class="stat__label">Top active streak</span>
+          <span class="stat__value">${top ? top.s.current : 0} <span style="font-size:16px;font-weight:550" class="muted">${top && top.s.current === 1 ? 'day' : 'days'}</span></span>
+          <div class="stat__delta">${top ? esc(top.t.icon) + ' ' + esc(top.t.name) : '—'}</div>
+        </div>
+        <div class="card stat">
+          <span class="stat__label">Entries logged</span>
+          <span class="stat__value">${C.compact(checkins)}</span>
+          <div class="stat__delta">In the last ${n} days</div>
+        </div>
+      </div>
+
+      <div class="grid grid--2 mt">
+        <div class="card">
+          <div class="card__head"><div><h2>Completion by tracker</h2><p class="card__sub">Share of scheduled days completed</p></div></div>
+          <div class="hbars">${breakdown.length ? breakdown.map(({ t, r }) => `
+            <div class="hbar" data-tip="${esc(`<strong>${esc(t.icon)} ${esc(t.name)}</strong>${r.done} of ${r.total} scheduled days`)}">
+              <div class="hbar__label"><span aria-hidden="true">${esc(t.icon)}</span><span>${esc(t.name)}</span></div>
+              <div class="hbar__track"><div class="hbar__fill" style="width:${r.pct * 100}%;background:var(--c${t.color})"></div></div>
+              <div class="hbar__value">${Math.round(r.pct * 100)}%</div>
+            </div>`).join('') : '<p class="muted">Only journals so far.</p>'}
+          </div>
+        </div>
+        <div class="card">
+          <div class="card__head"><div><h2>Daily completion</h2><p class="card__sub">All trackers, ${n > 90 ? 'weekly average' : 'per day'}</p></div></div>
+          <div class="chart" id="overallChart"></div>
+        </div>
+      </div>
+
+      <div class="section-title"><h2>Tracker deep dive</h2></div>
+      <div class="filters">
+        <select class="select" data-action="detail" aria-label="Choose tracker">
+          ${trackers.map((t) => `<option value="${t.id}" ${t.id === ui.detailId ? 'selected' : ''}>${esc(t.icon)} ${esc(t.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div id="detail">${detailHTML(S.tracker(ui.detailId), from, to, n)}</div>
+    `;
+
+    C.mount($('#spark'), (w) => C.spark(w, { data: sparkData }));
+    const overall = n > 90
+      ? chunk(range(from, to), 7).map((ks) => ({ label: C.shortDate(ks[0]), tipTitle: `Week of ${C.shortDate(ks[0])}`, value: avg(ks.map((k) => S.dayProgress(k).pct * 100)) }))
+      : range(from, to).map((k) => ({ label: C.shortDate(k), tipTitle: C.longDate(k), value: S.dayProgress(k).pct * 100 }));
+    C.mount($('#overallChart'), (w) => C.columns(w, { data: overall, fmt: (v) => `${Math.round(v)}% complete`, yFmt: (v) => `${v}%`, maxHint: 100, label: 'Daily completion rate' }));
+    mountDetail(S.tracker(ui.detailId), from, to, n);
+  }
+
+  function detailHTML(t, from, to, n) {
+    const st = S.streak(t);
+    const r = S.rate(t, from, to);
+    const ser = S.series(t, from, to).filter((p) => p.value != null && p.value !== '');
+    const numeric = ['count', 'duration', 'number', 'rating'].includes(t.type);
+    const average = numeric && ser.length ? avg(ser.map((p) => Number(p.value))) : null;
+    const avgText = average == null ? '—' : t.type === 'duration' ? fmtDuration(average) : t.type === 'rating' ? `${FACES[Math.round(average) - 1]} ${average.toFixed(1)}` : C.compact(Math.round(average * 10) / 10);
+
+    const tiles = `
+      <div class="grid grid--4">
+        <div class="card stat"><span class="stat__label">Current streak</span><span class="stat__value">${st.current}</span><div class="stat__delta">${st.current >= 3 ? '🔥 Keep it going' : 'days in a row'}</div></div>
+        <div class="card stat"><span class="stat__label">Best streak</span><span class="stat__value">${st.best}</span><div class="stat__delta">days, all time</div></div>
+        <div class="card stat"><span class="stat__label">Completion</span><span class="stat__value">${Math.round(r.pct * 100)}%</span><div class="stat__delta">${r.done} of ${r.total} scheduled days</div></div>
+        <div class="card stat"><span class="stat__label">${numeric ? 'Average' : 'Entries'}</span><span class="stat__value">${numeric ? avgText : ser.length}</span><div class="stat__delta">${numeric ? (t.unit && t.type !== 'duration' ? esc(t.unit) + ' per logged day' : 'per logged day') : `in the last ${n} days`}</div></div>
+      </div>`;
+
+    const heat = `
+      <div class="card mt" style="${colorStyle(t)}">
+        <div class="card__head"><div><h2>${esc(t.icon)} ${esc(t.name)} · activity</h2><p class="card__sub">Past year — darker means more</p></div></div>
+        <div class="heatmap-wrap chart" id="heat"></div>
+      </div>`;
+
+    if (t.type === 'note') {
+      const notes = S.series(t, d.addDays(to, -364), to).filter((p) => p.value).reverse().slice(0, 30);
+      return `${tiles}${heat}
+        <div class="card mt"><div class="card__head"><div><h2>Recent entries</h2><p class="card__sub">Your latest ${notes.length} notes</p></div></div>
+        ${notes.length ? `<div class="tlist">${notes.map((p) => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)"><div class="muted" style="font-size:12.5px;font-weight:600">${esc(C.longDate(p.key))}</div><div style="white-space:pre-wrap;margin-top:4px">${esc(p.value)}</div></div>`).join('')}</div>` : '<p class="muted">No entries yet.</p>'}</div>`;
+    }
+
+    return `${tiles}${heat}
+      <div class="grid grid--2 mt">
+        <div class="card">
+          <div class="card__head">
+            <div><h2>Trend</h2><p class="card__sub">${esc(trendSubtitle(t, n))}</p></div>
+            <button class="btn btn--outline btn--sm" data-action="toggle-table" aria-pressed="${ui.showTable}">${ui.showTable ? 'Show chart' : 'Show table'}</button>
+          </div>
+          <div class="chart" id="trend"></div>
+        </div>
+        <div class="card">
+          <div class="card__head"><div><h2>By day of week</h2><p class="card__sub">${['rating', 'number'].includes(t.type) ? 'Average value' : 'How often you complete it'} · last ${Math.max(n, 28)} days</p></div></div>
+          <div class="chart" id="weekday"></div>
+        </div>
+      </div>`;
+  }
+
+  function trendSubtitle(t, n) {
+    if (t.type === 'check') return 'Days completed per week';
+    if (n > 90) return 'Weekly average';
+    return t.type === 'rating' ? 'Daily rating' : t.type === 'number' ? 'Daily value' : 'Daily total';
+  }
+
+  function trendData(t, from, to, n) {
+    let keys = range(from, to);
+    const fmt = (v) => fmtValue(t, t.type === 'rating' ? Math.round(v) : v);
+    if (t.type === 'check') {
+      const nWeeks = Math.max(4, Math.ceil(n / 7));
+      keys = range(d.addDays(to, -(nWeeks * 7 - 1)), to);
+      const weeks = chunk(keys, 7);
+      const days = (t.days && t.days.length) || 7;
+      return {
+        kind: 'columns', goal: days, goalLabel: `Goal ${days}/week`, fmt: (v) => `${v} of ${days} days`, yFmt: (v) => String(v), maxHint: days,
+        data: weeks.map((ks) => ({ label: C.shortDate(ks[0]), tipTitle: `Week of ${C.shortDate(ks[0])}`, value: ks.filter((k) => S.isDone(t, S.get(k, t.id))).length })),
+      };
+    }
+    const daily = keys.map((k) => ({ key: k, label: C.shortDate(k), tipTitle: C.longDate(k), value: S.get(k, t.id) == null ? null : Number(S.get(k, t.id)) }));
+    const data = n > 90
+      ? chunk(daily, 7).map((ps) => { const vs = ps.map((p) => p.value).filter((v) => v != null); return { label: ps[0].label, tipTitle: `Week of ${ps[0].label}`, value: vs.length ? avg(vs) : null }; })
+      : daily;
+    const valFmt = n > 90 ? (v) => (t.type === 'duration' ? fmtDuration(v) : t.type === 'rating' ? `${v.toFixed(1)} / 5 avg` : `${C.compact(Math.round(v * 10) / 10)}${t.unit ? ' ' + t.unit : ''} avg`) : fmt;
+    if (t.type === 'rating') return { kind: 'line', data, fmt: valFmt, yFmt: (v) => String(v), yMin: 1, yMax: 5 };
+    if (t.type === 'number') return { kind: 'line', data, fmt: valFmt, yFmt: C.compact };
+    return { kind: 'columns', data, goal: Number(t.target) || null, fmt: valFmt, yFmt: t.type === 'duration' ? (v) => fmtDuration(v) : C.compact };
+  }
+
+  function mountDetail(t, from, to, n) {
+    const style = `var(--c${t.color})`;
+    C.mount($('#heat'), (w) => C.heatmap(w, { tracker: t, weekStart: S.settings.weekStart, fmt: (v) => fmtValue(t, v) }));
+    if (t.type === 'note') return;
+
+    const td = trendData(t, from, to, n);
+    const trendEl = $('#trend');
+    if (ui.showTable) {
+      const rows = [...td.data].reverse();
+      trendEl.innerHTML = `<div class="table-scroll"><table class="data-table"><thead><tr><th>${td.data[0] && td.data[0].tipTitle && td.data[0].tipTitle.startsWith('Week') ? 'Week of' : 'Date'}</th><th class="num">Value</th></tr></thead>
+        <tbody>${rows.map((p) => `<tr><td>${esc(p.tipTitle || p.label)}</td><td class="num">${p.value == null ? '—' : esc(td.fmt(p.value))}</td></tr>`).join('')}</tbody></table></div>`;
+    } else if (td.kind === 'line') {
+      C.mount(trendEl, (w) => C.line(w, Object.assign({ color: style, label: `${t.name} trend` }, td)));
+    } else {
+      C.mount(trendEl, (w) => C.columns(w, Object.assign({ color: style, label: `${t.name} trend` }, td)));
+    }
+
+    // weekday pattern
+    const wFrom = d.addDays(to, -(Math.max(n, 28) - 1));
+    const ws = S.settings.weekStart;
+    const order = [0, 1, 2, 3, 4, 5, 6].map((i) => (ws + i) % 7);
+    const byDow = order.map((dow) => {
+      const ks = range(wFrom, to).filter((k) => d.weekday(k) === dow && S.isScheduled(t, k) && (!t.createdAt || k >= t.createdAt));
+      if (['rating', 'number'].includes(t.type)) {
+        const vs = ks.map((k) => S.get(k, t.id)).filter((v) => v != null).map(Number);
+        return { label: C.DOW[dow], tipTitle: `${C.DOW[dow]} · ${vs.length} ${vs.length === 1 ? 'entry' : 'entries'}`, value: vs.length ? avg(vs) : null };
+      }
+      const done = ks.filter((k) => S.isDone(t, S.get(k, t.id))).length;
+      return { label: C.DOW[dow], tipTitle: `${C.DOW[dow]} · ${done} of ${ks.length} days`, value: ks.length ? (done / ks.length) * 100 : null };
+    });
+    const isAvg = ['rating', 'number'].includes(t.type);
+    C.mount($('#weekday'), (w) => C.columns(w, {
+      data: byDow, color: style, height: 220, label: `${t.name} by day of week`,
+      fmt: isAvg ? (v) => (t.type === 'rating' ? `${v.toFixed(1)} / 5 average` : `${C.compact(Math.round(v * 10) / 10)}${t.unit ? ' ' + t.unit : ''} average`) : (v) => `${Math.round(v)}% of days`,
+      yFmt: isAvg ? C.compact : (v) => `${v}%`, maxHint: isAvg ? 0 : 100,
+      ...(t.type === 'rating' ? { fixedMax: 5, fixedStep: 1 } : {}),
+    }));
+  }
+
+  /* ======================================================================
+     TRACKERS (manage)
+     ====================================================================== */
+  function renderTrackers() {
+    const active = S.trackers();
+    const archived = S.state.trackers.filter((t) => t.archived);
+    view.innerHTML = `
+      ${pageHead('Trackers', 'Build your own system. Drag to reorder.', `<button class="btn" data-action="new-tracker">${icon('plus')} New tracker</button>`)}
+      ${active.length ? `<div class="tlist" id="tlist">${active.map(rowHTML).join('')}</div>` : `
+        <div class="empty"><div class="emoji">🧩</div><h2>No trackers yet</h2>
+        <p>Pick from templates or design your own from scratch.</p>
+        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} New tracker</button>
+        <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Load sample data</button></div></div>`}
+      ${archived.length ? `
+        <div class="section-title"><h2>Archived</h2>
+          <span><button class="btn btn--ghost btn--sm" data-action="toggle-archived">${ui.showArchived ? 'Hide' : `Show ${archived.length}`}</button></span></div>
+        ${ui.showArchived ? `<div class="tlist">${archived.map(rowHTML).join('')}</div>` : ''}` : ''}
+      <div class="section-title"><h2>Quick add</h2><span>One tap to add a template</span></div>
+      <div class="templates">${S.TEMPLATES.map((tp, i) => `
+        <button class="template" data-action="quick-add" data-index="${i}" style="--tc:var(--c${tp.color})">
+          <span class="ti" aria-hidden="true">${tp.icon}</span>
+          <span><strong>${esc(tp.name)}</strong><small>${esc(S.TYPES[tp.type].label)}${tp.target && S.TYPES[tp.type].hasTarget ? ' · ' + (tp.type === 'duration' ? fmtDuration(tp.target) : tp.target + ' ' + (tp.unit || '')) : ''}</small></span>
+        </button>`).join('')}</div>`;
+  }
+
+  function rowHTML(t) {
+    return `
+      <div class="trow" data-id="${t.id}" style="${colorStyle(t)}">
+        ${t.archived ? '' : `<button class="trow__handle btn--ghost" style="border:0;background:none" data-drag aria-label="Reorder ${esc(t.name)}. Use arrow keys to move." title="Drag to reorder">${icon('grip')}</button>`}
+        <div class="trow__icon" aria-hidden="true">${esc(t.icon)}</div>
+        <div class="trow__main">
+          <h3>${esc(t.name)} <span class="badge">${esc(S.TYPES[t.type].label)}</span></h3>
+          <p>${esc(goalText(t))} · ${esc(scheduleText(t))}</p>
+        </div>
+        <div class="trow__actions">
+          <button class="btn btn--ghost btn--icon btn--sm" data-action="edit" aria-label="Edit ${esc(t.name)}" title="Edit">${icon('edit')}</button>
+          <button class="btn btn--ghost btn--icon btn--sm" data-action="${t.archived ? 'unarchive' : 'archive'}" aria-label="${t.archived ? 'Restore' : 'Archive'} ${esc(t.name)}" title="${t.archived ? 'Restore' : 'Archive'}">${icon(t.archived ? 'unarchive' : 'archive')}</button>
+          <button class="btn btn--ghost btn--icon btn--sm" data-action="delete" aria-label="Delete ${esc(t.name)}" title="Delete">${icon('trash')}</button>
+        </div>
+      </div>`;
+  }
+
+  /* Drag-to-reorder with pointer events (mouse + touch + pen) */
+  function initDrag() {
+    let drag = null;
+    view.addEventListener('pointerdown', (e) => {
+      const handle = e.target.closest('[data-drag]');
+      if (!handle) return;
+      const row = handle.closest('.trow');
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      drag = { row, id: row.dataset.id, target: null, after: false, handle };
+      row.classList.add('is-dragging');
+    });
+    view.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const over = el && el.closest('#tlist .trow');
+      $$('#tlist .trow').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+      if (over && over !== drag.row) {
+        const r = over.getBoundingClientRect();
+        drag.after = e.clientY > r.top + r.height / 2;
+        drag.target = over;
+        over.classList.add(drag.after ? 'drop-after' : 'drop-before');
+      } else drag.target = null;
+    });
+    const end = () => {
+      if (!drag) return;
+      const { row, id, target, after } = drag;
+      row.classList.remove('is-dragging');
+      $$('#tlist .trow').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+      if (target) {
+        const all = S.state.trackers;
+        const from = all.findIndex((t) => t.id === id);
+        let to = all.findIndex((t) => t.id === target.dataset.id) + (after ? 1 : 0);
+        if (from < to) to--;
+        S.moveTracker(id, to);
+      }
+      drag = null;
+    };
+    view.addEventListener('pointerup', end);
+    view.addEventListener('pointercancel', end);
+    view.addEventListener('keydown', (e) => {
+      const handle = e.target.closest('[data-drag]');
+      if (!handle || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const id = handle.closest('.trow').dataset.id;
+      const all = S.state.trackers;
+      const idx = all.findIndex((t) => t.id === id);
+      // find next non-archived neighbour
+      let j = idx;
+      do { j += e.key === 'ArrowUp' ? -1 : 1; } while (all[j] && all[j].archived);
+      if (!all[j]) return;
+      S.moveTracker(id, j);
+      requestAnimationFrame(() => { const h = $(`.trow[data-id="${id}"] [data-drag]`, view); if (h) h.focus(); });
+    });
+  }
+
+  /* ======================================================================
+     Tracker editor (modal)
+     ====================================================================== */
+  function openEditor(existing, preset) {
+    const isNew = !existing;
+    const draft = Object.assign(
+      { name: '', icon: '✨', color: S.state.trackers.length % 8, type: 'check', target: 1, unit: '', step: 1, days: [] },
+      preset || {}, existing ? JSON.parse(JSON.stringify(existing)) : {});
+
+    const typeOpts = Object.entries(S.TYPES).map(([k, v]) => `
+      <button type="button" class="type-opt" data-type="${k}" aria-pressed="${draft.type === k}"><strong>${v.label}</strong><small>${v.desc}</small></button>`).join('');
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    const emojiList = EMOJIS.includes(draft.icon) ? EMOJIS : [draft.icon, ...EMOJIS];
+
+    modal.innerHTML = `
+      <form method="dialog" class="form" id="editor" style="display:contents">
+        <div class="modal__head"><h2 id="modalTitle">${isNew ? 'New tracker' : 'Edit tracker'}</h2>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" data-close aria-label="Close">${icon('close')}</button></div>
+        <div class="modal__body">
+          ${isNew && !preset ? `
+            <div class="field" style="margin-bottom:18px"><span class="label">Start from a template</span>
+              <div class="templates">${S.TEMPLATES.slice(0, 8).map((tp, i) => `
+                <button type="button" class="template" data-template="${i}" style="--tc:var(--c${tp.color})"><span class="ti" aria-hidden="true">${tp.icon}</span><span><strong>${esc(tp.name)}</strong><small>${esc(S.TYPES[tp.type].label)}</small></span></button>`).join('')}</div>
+            </div>` : ''}
+          <div class="form">
+            <div class="field">
+              <label for="fName">Name</label>
+              <input class="input" id="fName" name="name" required maxlength="40" placeholder="e.g. Drink water, Practice guitar" value="${esc(draft.name)}" autocomplete="off">
+            </div>
+            <div class="field"><span class="label">Type</span><div class="type-grid">${typeOpts}</div></div>
+            <div class="row row--wrap" id="fTargetRow">
+              <div class="field" data-show="count duration">
+                <label for="fTarget" id="fTargetLabel">Daily goal</label>
+                <input class="input" id="fTarget" type="number" min="1" step="any" inputmode="decimal" value="${draft.target || 1}">
+              </div>
+              <div class="field" data-show="count number">
+                <label for="fUnit">Unit</label>
+                <input class="input" id="fUnit" maxlength="16" placeholder="glasses, km, pages…" value="${esc(draft.unit || '')}">
+              </div>
+              <div class="field" data-show="count duration number">
+                <label for="fStep">Step size</label>
+                <input class="input" id="fStep" type="number" min="0.01" step="any" inputmode="decimal" value="${draft.step || 1}">
+              </div>
+            </div>
+            <div class="field"><span class="label">Color</span>
+              <div class="swatches" role="group" aria-label="Color">${COLOR_NAMES.map((n, i) => `<button type="button" class="swatch" data-color="${i}" aria-pressed="${draft.color === i}" aria-label="${n}" title="${n}" style="background:var(--c${i})"></button>`).join('')}</div>
+            </div>
+            <div class="field"><span class="label">Icon</span>
+              <div class="emoji-grid" role="group" aria-label="Icon">${emojiList.map((e) => `<button type="button" data-emoji="${esc(e)}" aria-pressed="${draft.icon === e}" aria-label="${esc(e)}">${esc(e)}</button>`).join('')}</div>
+              <span class="hint">Or type any emoji: <input class="input" id="fIcon" maxlength="4" value="${esc(draft.icon)}" style="width:72px;min-height:34px;display:inline-block;text-align:center;font-size:18px;padding:2px"></span>
+            </div>
+            <div class="field"><span class="label">Schedule</span>
+              <div class="weekday-picker" role="group" aria-label="Scheduled days">
+                ${order.map((x) => `<button type="button" data-day="${x}" aria-pressed="${!draft.days.length || draft.days.includes(x)}">${C.DOW[x].slice(0, 2)}</button>`).join('')}
+              </div>
+              <span class="hint" id="fSchedHint"></span>
+            </div>
+          </div>
+        </div>
+        <div class="modal__foot">
+          ${isNew ? '' : `<button type="button" class="btn btn--outline" data-del style="color:var(--critical)">${icon('trash')} Delete</button>`}
+          <span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close>Cancel</button>
+          <button type="submit" class="btn" value="save">${isNew ? 'Create tracker' : 'Save changes'}</button>
+        </div>
+      </form>`;
+
+    const form = $('#editor', modal);
+    const sync = () => {
+      $$('[data-show]', modal).forEach((f) => (f.hidden = !f.dataset.show.split(' ').includes(draft.type)));
+      $('#fTargetLabel', modal).textContent = draft.type === 'duration' ? 'Daily goal (minutes)' : 'Daily goal';
+      $('#fTargetRow', modal).hidden = !['count', 'duration', 'number'].includes(draft.type);
+      const days = draft.days.length ? draft.days : [0, 1, 2, 3, 4, 5, 6];
+      $('#fSchedHint', modal).textContent = `${scheduleText({ days: draft.days })} — unscheduled days won’t break your streak.`;
+      $$('[data-day]', modal).forEach((b) => b.setAttribute('aria-pressed', days.includes(Number(b.dataset.day))));
+    };
+    const fillFrom = (tp) => {
+      Object.assign(draft, { target: 1, unit: '', step: 1 }, tp);
+      $('#fName', modal).value = draft.name;
+      $('#fTarget', modal).value = draft.target || 1;
+      $('#fUnit', modal).value = draft.unit || '';
+      $('#fStep', modal).value = draft.step || 1;
+      $('#fIcon', modal).value = draft.icon;
+      $$('[data-type]', modal).forEach((b) => b.setAttribute('aria-pressed', b.dataset.type === draft.type));
+      $$('[data-color]', modal).forEach((b) => b.setAttribute('aria-pressed', Number(b.dataset.color) === draft.color));
+      $$('[data-emoji]', modal).forEach((b) => b.setAttribute('aria-pressed', b.dataset.emoji === draft.icon));
+      sync();
+    };
+    sync();
+
+    modal.onclick = async (e) => {
+      if (e.target === modal) return closeModal();
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-close')) return closeModal();
+      if (b.dataset.template != null) return fillFrom(S.TEMPLATES[Number(b.dataset.template)]);
+      if (b.dataset.type) {
+        draft.type = b.dataset.type;
+        if (draft.type === 'duration' && (!draft.target || draft.target < 5)) { draft.target = 30; draft.step = 5; $('#fTarget', modal).value = 30; $('#fStep', modal).value = 5; }
+        if (!$('#fUnit', modal).value && S.TYPES[draft.type].unit && draft.type !== 'duration') $('#fUnit', modal).value = S.TYPES[draft.type].unit;
+        $$('[data-type]', modal).forEach((x) => x.setAttribute('aria-pressed', x === b));
+        sync();
+      }
+      if (b.dataset.color != null) { draft.color = Number(b.dataset.color); $$('[data-color]', modal).forEach((x) => x.setAttribute('aria-pressed', x === b)); }
+      if (b.dataset.emoji) { draft.icon = b.dataset.emoji; $('#fIcon', modal).value = draft.icon; $$('[data-emoji]', modal).forEach((x) => x.setAttribute('aria-pressed', x === b)); }
+      if (b.dataset.day != null) {
+        const x = Number(b.dataset.day);
+        let days = draft.days.length ? [...draft.days] : [0, 1, 2, 3, 4, 5, 6];
+        days = days.includes(x) ? days.filter((y) => y !== x) : [...days, x];
+        if (!days.length) { toast('Pick at least one day'); return; }
+        draft.days = days.length === 7 ? [] : days.sort();
+        sync();
+      }
+      if (b.hasAttribute('data-del')) { closeModal(); deleteTracker(existing.id); }
+    };
+    $('#fIcon', modal).addEventListener('input', (e) => {
+      const v = e.target.value.trim();
+      if (v) { draft.icon = v; $$('[data-emoji]', modal).forEach((x) => x.setAttribute('aria-pressed', x.dataset.emoji === v)); }
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = $('#fName', modal).value.trim();
+      if (!name) { $('#fName', modal).focus(); toast('Give your tracker a name'); return; }
+      const target = Math.max(0.01, Number($('#fTarget', modal).value) || 1);
+      const step = Math.max(0.01, Number($('#fStep', modal).value) || 1);
+      const data = { name, icon: draft.icon || '✨', color: draft.color, type: draft.type, target, step, unit: $('#fUnit', modal).value.trim(), days: draft.days };
+      if (draft.type === 'duration') data.unit = 'min';
+      if (isNew) { const t = S.addTracker(data); toast(`${t.icon} ${t.name} created`); }
+      else { S.updateTracker(existing.id, data); toast('Saved'); }
+      closeModal();
+    });
+
+    openModal();
+    if (preset || !isNew) setTimeout(() => $('#fName', modal).focus(), 50);
+  }
+
+  function openModal() { if (!modal.open) modal.showModal(); }
+  function closeModal() { if (modal.open) modal.close(); modal.onclick = null; }
+
+  function confirmDialog({ title, message, ok = 'Confirm', danger = false }) {
+    return new Promise((resolve) => {
+      modal.innerHTML = `
+        <div class="modal__head"><h2 id="modalTitle">${esc(title)}</h2></div>
+        <div class="modal__body"><p class="muted">${message}</p></div>
+        <div class="modal__foot"><button class="btn btn--ghost" data-no>Cancel</button><button class="btn ${danger ? 'btn--danger' : ''}" data-yes>${esc(ok)}</button></div>`;
+      const done = (v) => { closeModal(); resolve(v); };
+      modal.onclick = (e) => {
+        if (e.target === modal || e.target.closest('[data-no]')) done(false);
+        else if (e.target.closest('[data-yes]')) done(true);
+      };
+      modal.addEventListener('cancel', () => resolve(false), { once: true });
+      openModal();
+      $('[data-no]', modal).focus();
+    });
+  }
+
+  function deleteTracker(id) {
+    const t = S.tracker(id);
+    if (!t) return;
+    const snapshot = S.removeTracker(id);
+    toast(`Deleted ${t.name}`, { action: 'Undo', onAction: () => S.restoreTracker(snapshot), duration: 6000 });
+  }
+
+  function showShortcuts() {
+    modal.innerHTML = `
+      <div class="modal__head"><h2 id="modalTitle">Keyboard shortcuts</h2><button class="btn btn--ghost btn--icon btn--sm" data-close aria-label="Close">${icon('close')}</button></div>
+      <div class="modal__body"><div class="shortcut-list">
+        <span><span class="kbd">1</span> – <span class="kbd">4</span></span><span>Switch between Today, Insights, Trackers, Settings</span>
+        <span><span class="kbd">←</span> <span class="kbd">→</span></span><span>Previous / next day (Today view)</span>
+        <span class="kbd">T</span><span>Jump to today</span>
+        <span class="kbd">N</span><span>New tracker</span>
+        <span class="kbd">D</span><span>Toggle dark mode</span>
+        <span class="kbd">?</span><span>Show this help</span>
+      </div></div>`;
+    modal.onclick = (e) => { if (e.target === modal || e.target.closest('[data-close]')) closeModal(); };
+    openModal();
+  }
+
+  /* ======================================================================
+     SETTINGS
+     ====================================================================== */
+  function renderSettings() {
+    const s = S.settings;
+    const seg = (key, opts) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-action="set" data-key="${key}" data-value="${v}" aria-pressed="${String(s[key]) === String(v)}">${l}</button>`).join('')}</div>`;
+    const sw = (key, label, desc) => `
+      <div class="setting"><div class="setting__text"><strong>${label}</strong><span>${desc}</span></div>
+        <label class="switch"><input type="checkbox" data-action="switch" data-key="${key}" ${s[key] ? 'checked' : ''}><span class="track"></span><span class="sr-only">${label}</span></label></div>`;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    const entries = Object.keys(S.state.entries).length;
+
+    view.innerHTML = `
+      ${pageHead('Settings', 'Make Lifelogs feel like yours.')}
+      <div class="settings">
+        <section class="card" id="account">${accountHTML()}</section>
+
+        <section class="card">
+          <h2>Profile</h2>
+          <div class="setting"><div class="setting__text"><strong>Your name</strong><span>Used for your daily greeting</span></div>
+            <input class="input" style="max-width:240px" data-action="name" maxlength="30" placeholder="Your name" value="${esc(s.name)}"></div>
+        </section>
+
+        <section class="card">
+          <h2>Appearance</h2>
+          <div class="setting"><div class="setting__text"><strong>Theme</strong><span>Auto follows your device</span></div>${seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>
+          <div class="setting"><div class="setting__text"><strong>Accent color</strong><span>Buttons, rings and highlights</span></div>
+            <div class="swatches" role="group" aria-label="Accent color">${COLOR_NAMES.map((n, i) => `<button class="swatch" data-action="set" data-key="accent" data-value="${i}" aria-pressed="${s.accent === i}" aria-label="${n}" title="${n}" style="background:var(--c${i})"></button>`).join('')}</div></div>
+          <div class="setting"><div class="setting__text"><strong>Density</strong><span>Compact fits more on small screens</span></div>${seg('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']])}</div>
+        </section>
+
+        <section class="card">
+          <h2>Behavior</h2>
+          <div class="setting"><div class="setting__text"><strong>Week starts on</strong><span>Week strip, heatmap and charts</span></div>${seg('weekStart', [[1, 'Monday'], [0, 'Sunday']])}</div>
+          ${sw('quotes', 'Daily motivation', 'Show a short quote on the Today screen')}
+          ${sw('celebrate', 'Celebrations', 'Confetti when you finish everything for the day')}
+          ${sw('haptics', 'Haptic feedback', 'Gentle vibration on supported phones')}
+        </section>
+
+        <section class="card">
+          <h2>Install on any device</h2>
+          <div class="setting"><div class="setting__text"><strong>${standalone ? 'Installed ✓' : 'Add Lifelogs to your home screen'}</strong>
+            <span>${standalone ? 'You’re running Lifelogs as an app.' : isIOS ? 'In Safari tap Share → “Add to Home Screen”.' : 'Works offline, launches like a native app on phone, tablet or desktop.'}</span></div>
+            ${deferredInstall && !standalone ? `<button class="btn" data-action="install">${icon('download')} Install</button>` : ''}</div>
+        </section>
+
+        <section class="card">
+          <h2>Your data</h2>
+          <p class="card__sub" style="margin-top:4px">Everything is stored privately on this device — ${S.state.trackers.length} trackers, ${entries} days of entries. Export a backup to move between devices.</p>
+          <div class="setting"><div class="setting__text"><strong>Backup</strong><span>Full backup you can import on any device</span></div>
+            <div class="page-head__actions"><button class="btn btn--ghost btn--sm" data-action="export-json">${icon('download')} Export JSON</button>
+            <button class="btn btn--ghost btn--sm" data-action="import">${icon('upload')} Import</button></div></div>
+          <div class="setting"><div class="setting__text"><strong>Spreadsheet</strong><span>Open in Excel, Numbers or Google Sheets</span></div>
+            <button class="btn btn--ghost btn--sm" data-action="export-csv">${icon('download')} Export CSV</button></div>
+          <div class="setting"><div class="setting__text"><strong>Sample data</strong><span>Replace everything with ~6 months of demo data</span></div>
+            <button class="btn btn--ghost btn--sm" data-action="demo">${icon('sparkle')} Load demo</button></div>
+          <div class="setting"><div class="setting__text"><strong>Erase all data</strong><span>Deletes all trackers and entries. Settings are kept.</span></div>
+            <button class="btn btn--danger btn--sm" data-action="erase">${icon('trash')} Erase</button></div>
+        </section>
+
+        <section class="card">
+          <h2>About</h2>
+          <div class="setting"><div class="setting__text"><strong>Lifelogs 1.1</strong><span>Private, offline-first personal tracker with optional sync across your devices. No ads, no tracking.</span></div>
+            <button class="btn btn--ghost btn--sm" data-action="shortcuts">Keyboard shortcuts</button></div>
+          <div class="setting"><div class="setting__text"><strong>Privacy policy</strong><span>What’s stored, where, and how to delete it</span></div>
+            <a class="btn btn--ghost btn--sm" href="privacy.html" target="_blank" rel="noopener">Read policy</a></div>
+        </section>
+      </div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>`;
+  }
+
+  /* ======================================================================
+     Shared helpers
+     ====================================================================== */
+  function pageHead(title, sub, actions = '') {
+    return `<header class="page-head"><div><h1>${title}</h1><p class="sub">${sub}</p></div>${actions ? `<div class="page-head__actions">${actions}</div>` : ''}</header>`;
+  }
+  function range(from, to) { const out = []; for (let k = from; k <= to; k = d.addDays(k, 1)) out.push(k); return out; }
+  function chunk(arr, n) {
+    // chunks aligned so the last chunk ends at the last element
+    const out = [], rem = arr.length % n;
+    if (rem) out.push(arr.slice(0, rem));
+    for (let i = rem; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+    return out.filter((c) => c.length === n || out.length === 1);
+  }
+  const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+
+  function download(name, text, type) {
+    const blob = new Blob([text], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function toast(msg, { action, onAction, duration = 2800 } = {}) {
+    const host = $('#toasts');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button>${esc(action)}</button>` : ''}`;
+    host.appendChild(el);
+    const kill = () => { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); };
+    if (action) el.querySelector('button').onclick = () => { onAction(); kill(); };
+    setTimeout(kill, duration);
+    while (host.children.length > 3) host.firstChild.remove();
+  }
+
+  function confetti() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const cv = $('#confetti'), ctx = cv.getContext('2d');
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ctx.scale(dpr, dpr);
+    const cs = getComputedStyle(document.documentElement);
+    const colors = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => cs.getPropertyValue(`--c${i}`).trim());
+    const parts = Array.from({ length: 160 }, () => ({
+      x: innerWidth / 2 + (Math.random() - 0.5) * 160, y: innerHeight * 0.35,
+      vx: (Math.random() - 0.5) * 14, vy: -Math.random() * 14 - 4,
+      r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.3,
+      w: 6 + Math.random() * 6, h: 4 + Math.random() * 6, c: colors[Math.floor(Math.random() * colors.length)],
+    }));
+    const t0 = performance.now();
+    (function frame(t) {
+      const el = t - t0;
+      ctx.clearRect(0, 0, innerWidth, innerHeight);
+      for (const p of parts) {
+        p.vy += 0.38; p.vx *= 0.99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+        ctx.globalAlpha = Math.max(0, 1 - el / 2200);
+        ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); ctx.restore();
+      }
+      if (el < 2200) requestAnimationFrame(frame); else ctx.clearRect(0, 0, innerWidth, innerHeight);
+    })(t0);
+  }
+
+  async function quickAdd(i) {
+    const tp = S.TEMPLATES[i];
+    const t = S.addTracker(Object.assign({ target: 1, unit: '', step: 1 }, tp));
+    toast(`${t.icon} ${t.name} added`, { action: 'Edit', onAction: () => openEditor(S.tracker(t.id)) });
+  }
+
+  async function loadDemo() {
+    if (S.state.trackers.length) {
+      const ok = await confirmDialog({ title: 'Load sample data?', message: signedIn()
+        ? 'This replaces all trackers and entries <strong>in your account, on every device</strong>, with demo data. Export a backup first if you want to keep them.'
+        : 'This replaces all your current trackers and entries with demo data. Export a backup first if you want to keep them.', ok: 'Replace with demo', danger: true });
+      if (!ok) return;
+    }
+    S.loadDemo();
+    selected = d.todayKey();
+    toast('✨ Sample data loaded — explore Insights!');
+  }
+
+  /* ======================================================================
+     ACCOUNT & SYNC
+     ====================================================================== */
+  const Y = window.PulseSync;
+  const STATUS = {
+    synced:      { dot: 'var(--good)',     short: 'Synced' },
+    syncing:     { dot: 'var(--accent)',   short: 'Syncing…', pulse: true },
+    offline:     { dot: 'var(--warning)',  short: 'Offline' },
+    error:       { dot: 'var(--critical)', short: 'Sync issue' },
+    'signed-out':{ dot: 'var(--axis)',     short: 'Sign in to sync' },
+    unavailable: { dot: 'var(--critical)', short: 'Sync unavailable' },
+  };
+  function ago(iso) {
+    if (!iso) return 'never';
+    const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+    if (s < 45) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return new Date(iso).toLocaleDateString();
+  }
+  function statusLine(info) {
+    switch (info.status) {
+      case 'synced': return `Synced ${ago(info.lastSyncedAt)} · all your devices are up to date`;
+      case 'syncing': return 'Syncing…';
+      case 'offline': return 'Offline — changes are saved on this device and will sync when you’re back online';
+      case 'error': return `Couldn’t sync: ${info.error || 'unknown error'}. We’ll retry automatically.`;
+      default: return '';
+    }
+  }
+  function accountHTML() {
+    const head = `<h2>Account &amp; sync</h2>`;
+    if (!Y || !Y.configured) {
+      return `${head}<div class="setting"><div class="setting__text"><strong>Cloud sync isn’t set up yet</strong>
+        <span>Add your Supabase project URL and key to <code>js/config.js</code> to create accounts and sync across devices. See <em>README → Set up accounts &amp; sync</em>.</span></div></div>`;
+    }
+    if (!Y.available) {
+      return `${head}<div class="setting"><div class="setting__text"><strong>Sync couldn’t start</strong><span>The sync library didn’t load. Check your connection and reload the page.</span></div></div>`;
+    }
+    const info = Y.info();
+    if (!info.user) {
+      return `${head}<div class="setting"><div class="setting__text"><strong>Sign in to sync across devices</strong>
+          <span>Log a habit on your phone and see it on your laptop instantly. Your data is private to your account and still works offline.</span></div>
+        <div class="page-head__actions"><button class="btn" data-action="auth" data-mode="signin">Sign in</button>
+          <button class="btn btn--ghost" data-action="auth" data-mode="signup">Create account</button></div></div>`;
+    }
+    const st = STATUS[info.status] || STATUS.synced;
+    const email = info.email || 'Signed in';
+    return `${head}
+      <div class="account">
+        <div class="avatar" aria-hidden="true">${esc(email[0].toUpperCase())}</div>
+        <div class="account__main">
+          <strong>${esc(email)}</strong>
+          <span class="sync-line"><i class="status-dot${st.pulse ? ' is-pulsing' : ''}" style="background:${st.dot}"></i>${esc(statusLine(info))}</span>
+        </div>
+      </div>
+      <div class="setting"><div class="setting__text"><strong>Sync</strong><span>Happens automatically in the background and live across devices.</span></div>
+        <div class="page-head__actions">
+          <button class="btn btn--ghost btn--sm" data-action="sync-now" ${info.status === 'syncing' ? 'disabled' : ''}>Sync now</button>
+          <button class="btn btn--ghost btn--sm" data-action="change-password">Change password</button>
+          <button class="btn btn--outline btn--sm" data-action="sign-out">Sign out</button>
+        </div></div>`;
+  }
+  function updateSyncUI() {
+    if (!Y || !Y.configured) return;
+    const info = Y.info();
+    const st = STATUS[info.status] || STATUS['signed-out'];
+    const chip = $('#syncChip');
+    chip.hidden = false;
+    chip.innerHTML = `<i class="status-dot${st.pulse ? ' is-pulsing' : ''}" style="background:${st.dot}"></i><span>${esc(info.user ? st.short : 'Sign in to sync')}</span>`;
+    chip.title = info.user ? `${info.email} — ${statusLine(info)}` : 'Sign in to sync across devices';
+    const dot = $('#syncDot');
+    const alert = info.user && (info.status === 'offline' || info.status === 'error');
+    dot.hidden = !alert;
+    if (alert) { dot.style.background = st.dot; dot.title = st.short; }
+    const section = $('#account', view);
+    if (section && !section.contains(document.activeElement)) section.innerHTML = accountHTML();
+  }
+
+  function openAuth(mode = 'signin', email = '') {
+    const titles = { signin: 'Welcome back', signup: 'Create your account', reset: 'Reset your password' };
+    const submitLabel = { signin: 'Sign in', signup: 'Create account', reset: 'Send reset link' };
+    const g = '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8Z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8l4-3.1Z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.8 3.6-4.9 6.7-4.9Z"/></svg>';
+    modal.innerHTML = `
+      <form id="authForm" style="display:contents" novalidate>
+        <div class="modal__head"><h2 id="modalTitle">${titles[mode]}</h2>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" data-close aria-label="Close">${icon('close')}</button></div>
+        <div class="modal__body"><div class="form">
+          ${mode === 'reset'
+            ? '<p class="muted">Enter your account email and we’ll send you a link to choose a new password.</p>'
+            : `<p class="muted">${mode === 'signup' ? 'One account keeps your trackers in sync on every device.' : 'Sign in to sync your trackers across devices.'}</p>
+               <div class="seg auth-tabs" role="group" aria-label="Account mode">
+                 <button type="button" data-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>
+                 <button type="button" data-mode="signup" aria-pressed="${mode === 'signup'}">Create account</button>
+               </div>`}
+          ${Y.googleEnabled && mode !== 'reset' ? `<button type="button" class="btn btn--outline" data-google>${g} Continue with Google</button><div class="divider"><span>or with email</span></div>` : ''}
+          <div class="field"><label for="aEmail">Email</label>
+            <input class="input" id="aEmail" type="email" inputmode="email" autocomplete="email" required value="${esc(email)}" placeholder="you@example.com"></div>
+          ${mode !== 'reset' ? `<div class="field"><label for="aPass">Password</label>
+            <div class="pass-wrap"><input class="input" id="aPass" type="password" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" required minlength="6">
+            <button type="button" class="link-btn pass-toggle" data-toggle-pass aria-label="Show password">Show</button></div>
+            ${mode === 'signup' ? '<span class="hint">At least 6 characters.</span>' : ''}</div>` : ''}
+          <p class="form-msg form-msg--error" id="aErr" role="alert" hidden></p>
+          <p class="form-msg form-msg--ok" id="aOk" role="status" hidden></p>
+          ${mode === 'signin' ? '<button type="button" class="link-btn" data-mode="reset">Forgot password?</button>' : ''}
+          ${mode === 'reset' ? '<button type="button" class="link-btn" data-mode="signin">← Back to sign in</button>' : ''}
+          ${mode !== 'reset' ? '<p class="hint">By continuing you agree to our <a href="privacy.html" target="_blank" rel="noopener">Privacy policy</a>.</p>' : ''}
+        </div></div>
+        <div class="modal__foot"><span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close>Cancel</button>
+          <button type="submit" class="btn" id="aSubmit">${submitLabel[mode]}</button></div>
+      </form>`;
+    const form = $('#authForm', modal);
+    const err = $('#aErr', modal), ok = $('#aOk', modal), btn = $('#aSubmit', modal);
+    const show = (el, msg) => { err.hidden = ok.hidden = true; if (msg) { el.textContent = msg; el.hidden = false; } };
+    modal.onclick = async (e) => {
+      if (e.target === modal || e.target.closest('[data-close]')) return closeModal();
+      const m = e.target.closest('[data-mode]');
+      if (m) return openAuth(m.dataset.mode, $('#aEmail', modal).value.trim());
+      if (e.target.closest('[data-toggle-pass]')) {
+        const p = $('#aPass', modal), b = e.target.closest('[data-toggle-pass]');
+        const showing = p.type === 'text';
+        p.type = showing ? 'password' : 'text';
+        b.textContent = showing ? 'Show' : 'Hide';
+        b.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      }
+      if (e.target.closest('[data-google]')) {
+        const r = await Y.signInWithGoogle();
+        if (r.error) show(err, r.error);
+      }
+    };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const emailVal = $('#aEmail', modal).value.trim();
+      const pass = mode !== 'reset' ? $('#aPass', modal).value : '';
+      if (!/^\S+@\S+\.\S+$/.test(emailVal)) { show(err, 'Enter a valid email address.'); $('#aEmail', modal).focus(); return; }
+      if (mode !== 'reset' && pass.length < 6) { show(err, 'Password must be at least 6 characters.'); $('#aPass', modal).focus(); return; }
+      btn.disabled = true; const label = btn.textContent; btn.textContent = 'Please wait…';
+      try {
+        if (mode === 'signin') {
+          const r = await Y.signIn(emailVal, pass);
+          if (r.error) return show(err, r.error);
+          closeModal(); toast('Signed in — syncing your data');
+        } else if (mode === 'signup') {
+          const r = await Y.signUp(emailVal, pass);
+          if (r.error) return show(err, r.error);
+          if (r.needsConfirmation) {
+            show(ok, `Almost done! We sent a confirmation link to ${emailVal}. Open it, then come back and sign in.`);
+            btn.hidden = true;
+          } else { closeModal(); toast('Account created — your data is now syncing'); }
+        } else {
+          const r = await Y.resetPassword(emailVal);
+          if (r.error) return show(err, r.error);
+          show(ok, `If an account exists for ${emailVal}, a reset link is on its way.`);
+          btn.hidden = true;
+        }
+      } finally { btn.disabled = false; btn.textContent = label; }
+    });
+    openModal();
+    setTimeout(() => $(email ? (mode === 'reset' ? '#aEmail' : '#aPass') : '#aEmail', modal).focus(), 60);
+  }
+
+  function openNewPassword(recovery = false) {
+    modal.innerHTML = `
+      <form id="pwForm" style="display:contents" novalidate>
+        <div class="modal__head"><h2 id="modalTitle">${recovery ? 'Choose a new password' : 'Change password'}</h2>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" data-close aria-label="Close">${icon('close')}</button></div>
+        <div class="modal__body"><div class="form">
+          <div class="field"><label for="pw1">New password</label><input class="input" id="pw1" type="password" autocomplete="new-password" minlength="6" required></div>
+          <div class="field"><label for="pw2">Confirm new password</label><input class="input" id="pw2" type="password" autocomplete="new-password" minlength="6" required></div>
+          <p class="form-msg form-msg--error" id="pwErr" role="alert" hidden></p>
+        </div></div>
+        <div class="modal__foot"><span class="spacer"></span><button type="button" class="btn btn--ghost" data-close>Cancel</button><button type="submit" class="btn">Save password</button></div>
+      </form>`;
+    const fail = (m) => { const e = $('#pwErr', modal); e.textContent = m; e.hidden = false; };
+    modal.onclick = (e) => { if (e.target === modal || e.target.closest('[data-close]')) closeModal(); };
+    $('#pwForm', modal).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const a = $('#pw1', modal).value, b = $('#pw2', modal).value;
+      if (a.length < 6) return fail('Password must be at least 6 characters.');
+      if (a !== b) return fail('The passwords don’t match.');
+      const r = await Y.updatePassword(a);
+      if (r.error) return fail(r.error);
+      closeModal(); toast('Password updated');
+    });
+    openModal();
+    setTimeout(() => $('#pw1', modal).focus(), 60);
+  }
+
+  /** Asked once when signing in on a device that already has its own data. */
+  function chooseFirstSync({ localTrackers, remoteTrackers }) {
+    return new Promise((resolve) => {
+      modal.innerHTML = `
+        <div class="modal__head"><h2 id="modalTitle">Combine your data?</h2></div>
+        <div class="modal__body"><div class="form">
+          <p class="muted">Your account has <strong>${remoteTrackers} tracker${remoteTrackers === 1 ? '' : 's'}</strong> in the cloud, and this device already has <strong>${localTrackers}</strong> of its own.</p>
+          <div class="choice-list">
+            <button class="choice" data-choice="merge"><strong>Merge both</strong><span>Keep everything from this device and your account. Trackers created separately on each may appear twice.</span></button>
+            <button class="choice" data-choice="replace"><strong>Use my account’s data</strong><span>Replace what’s on this device with your account. This device’s current data will be removed.</span></button>
+          </div>
+        </div></div>`;
+      const done = (v) => { modal.removeEventListener('cancel', onCancel); closeModal(); resolve(v); };
+      const onCancel = (e) => { e.preventDefault(); };   // a choice is required
+      modal.addEventListener('cancel', onCancel);
+      modal.onclick = (e) => { const c = e.target.closest('[data-choice]'); if (c) done(c.dataset.choice); };
+      openModal();
+      $('[data-choice="merge"]', modal).focus();
+    });
+  }
+
+  async function signOutFlow() {
+    if (Y.pendingCount() && navigator.onLine) await Y.syncNow();
+    const pending = Y.pendingCount();
+    modal.innerHTML = `
+      <div class="modal__head"><h2 id="modalTitle">Sign out?</h2></div>
+      <div class="modal__body"><div class="form">
+        ${pending ? `<p class="form-msg form-msg--error" style="display:block"><strong>${pending} change${pending === 1 ? '' : 's'} haven’t synced yet</strong> because you’re offline. Keep the data on this device so you don’t lose them.</p>` : '<p class="muted">Everything is synced and safe in your account.</p>'}
+        <label class="switch"><input type="checkbox" id="soWipe" ${pending ? '' : 'checked'}><span class="track"></span>Remove my data from this device</label>
+        <span class="hint muted" style="font-size:12.5px">Recommended on shared or public devices. You can sign in again anytime to get it back.</span>
+      </div></div>
+      <div class="modal__foot"><span class="spacer"></span><button class="btn btn--ghost" data-no>Cancel</button><button class="btn" data-yes>Sign out</button></div>`;
+    modal.onclick = async (e) => {
+      if (e.target === modal || e.target.closest('[data-no]')) return closeModal();
+      if (e.target.closest('[data-yes]')) {
+        const wipe = $('#soWipe', modal).checked;
+        closeModal();
+        await Y.signOut({ wipe });
+        selected = d.todayKey();
+        render();
+        toast(wipe ? 'Signed out — data removed from this device' : 'Signed out');
+      }
+    };
+    openModal();
+  }
+
+  const signedIn = () => !!(Y && Y.user);
+
+  /* ======================================================================
+     Event wiring
+     ====================================================================== */
+  view.addEventListener('click', async (e) => {
+    const el = e.target.closest('[data-action]');
+    if (el && el.dataset.action === 'jump-date' && el.showPicker) { try { el.showPicker(); } catch (_) {} }
+    if (!el || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
+    const card = el.closest('.tcard');
+    const row = el.closest('.trow');
+    const id = card ? card.dataset.id : row ? row.dataset.id : null;
+    const t = id ? S.tracker(id) : null;
+    const a = el.dataset.action;
+
+    switch (a) {
+      /* Today */
+      case 'toggle': log(id, !S.get(selected, id)); break;
+      case 'inc': log(id, round2((Number(S.get(selected, id)) || 0) + (t.type === 'duration' ? Number(t.step) || 5 : Number(t.step) || 1))); break;
+      case 'dec': log(id, Math.max(0, round2((Number(S.get(selected, id)) || 0) - (t.type === 'duration' ? Number(t.step) || 5 : Number(t.step) || 1)))); break;
+      case 'add': log(id, (Number(S.get(selected, id)) || 0) + Number(el.dataset.amount)); break;
+      case 'rate': { const v = Number(el.dataset.value); log(id, Number(S.get(selected, id)) === v ? null : v); break; }
+      case 'num-step': {
+        const cur = S.get(selected, id);
+        const base = cur != null ? Number(cur) : (previousValue(t, selected) || { value: 0 }).value;
+        log(id, round2(Number(base) + Number(el.dataset.dir) * (Number(t.step) || 1)));
+        break;
+      }
+      case 'pick-day': selected = el.dataset.key; render(); break;
+      case 'week-prev': selected = d.addDays(selected, -7); render(); break;
+      case 'week-next': selected = minKey(d.addDays(selected, 7), d.todayKey()); render(); break;
+      case 'go-today': selected = d.todayKey(); render(); break;
+      case 'new-tracker': openEditor(); break;
+      case 'demo': loadDemo(); break;
+
+      /* Insights */
+      case 'range': ui.range = Number(el.dataset.value); render(); break;
+      case 'toggle-table': ui.showTable = !ui.showTable; render(); break;
+
+      /* Trackers */
+      case 'edit': openEditor(t); break;
+      case 'archive': S.updateTracker(id, { archived: true }); toast(`Archived ${t.name}`, { action: 'Undo', onAction: () => S.updateTracker(id, { archived: false }) }); break;
+      case 'unarchive': S.updateTracker(id, { archived: false }); toast(`Restored ${t.name}`); break;
+      case 'delete': {
+        const ok = await confirmDialog({ title: `Delete “${t.name}”?`, message: 'This removes the tracker and all of its history. You can undo for a few seconds afterwards. Tip: archive it instead to keep the data.', ok: 'Delete', danger: true });
+        if (ok) deleteTracker(id);
+        break;
+      }
+      case 'toggle-archived': ui.showArchived = !ui.showArchived; render(); break;
+      case 'quick-add': quickAdd(Number(el.dataset.index)); break;
+
+      /* Settings */
+      case 'set': {
+        const key = el.dataset.key;
+        let v = el.dataset.value;
+        if (key === 'accent' || key === 'weekStart') v = Number(v);
+        S.setSetting(key, v);
+        break;
+      }
+      case 'export-json': download(`lifelogs-backup-${d.todayKey()}.json`, S.exportJSON(), 'application/json'); toast('Backup downloaded'); break;
+      case 'export-csv': download(`lifelogs-${d.todayKey()}.csv`, S.exportCSV(), 'text/csv'); toast('CSV downloaded'); break;
+      case 'import': $('#importFile').click(); break;
+      case 'erase': {
+        const ok = await confirmDialog({ title: 'Erase all data?', message: signedIn()
+          ? 'All trackers and entries will be permanently deleted <strong>from your account and every device signed in to it</strong>. This cannot be undone.'
+          : 'All trackers and entries on this device will be permanently deleted. This cannot be undone.', ok: 'Erase everything', danger: true });
+        if (ok) { S.clearAll(); toast('All data erased'); }
+        break;
+      }
+      case 'install': promptInstall(); break;
+      case 'auth': openAuth(el.dataset.mode); break;
+      case 'sync-now': Y.syncNow(); break;
+      case 'change-password': openNewPassword(false); break;
+      case 'sign-out': signOutFlow(); break;
+      case 'shortcuts': showShortcuts(); break;
+    }
+  });
+
+  // Inputs (notes, numbers, name, switches, selects, date)
+  const noteTimers = new Map();
+  view.addEventListener('input', (e) => {
+    const el = e.target;
+    const a = el.dataset.action;
+    if (a === 'note') {
+      const id = el.closest('.tcard').dataset.id;
+      const status = $('[data-status]', el.closest('.tcard'));
+      status.textContent = 'Saving…';
+      clearTimeout(noteTimers.get(id));
+      noteTimers.set(id, setTimeout(() => {
+        const t = S.tracker(id);
+        if (t && t.createdAt && selected < t.createdAt) S.updateTracker(id, { createdAt: selected });
+        S.set(selected, id, el.value.trim() ? el.value : null);
+        status.textContent = 'Saved ✓';
+        el.closest('.tcard').classList.toggle('is-done', !!el.value.trim());
+      }, 400));
+    } else if (a === 'name') {
+      S.setSetting('name', el.value);
+    }
+  });
+  view.addEventListener('change', (e) => {
+    const el = e.target;
+    const a = el.dataset.action;
+    if (a === 'number') {
+      const id = el.closest('.tcard').dataset.id;
+      const v = el.value === '' ? null : Number(el.value);
+      if (v != null && !Number.isFinite(v)) return;
+      log(id, v);
+    } else if (a === 'switch') {
+      S.setSetting(el.dataset.key, el.checked);
+    } else if (a === 'detail') {
+      ui.detailId = el.value; render();
+    } else if (a === 'jump-date') {
+      if (el.value && el.value <= d.todayKey()) { selected = el.value; render(); }
+    } else if (el.id === 'importFile') {
+      importFile(el.files[0]);
+      el.value = '';
+    }
+  });
+  view.addEventListener('keydown', (e) => {
+    if (e.target.dataset.action === 'number' && e.key === 'Enter') e.target.blur();
+  });
+
+  async function importFile(file) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || !Array.isArray(data.trackers) || typeof data.entries !== 'object') throw new Error('Not a Lifelogs backup');
+      const ok = await confirmDialog({ title: 'Import backup?', message: `This replaces your current data with <strong>${data.trackers.length} trackers</strong> and <strong>${Object.keys(data.entries).length} days</strong> of entries from the file.`, ok: 'Import' });
+      if (!ok) return;
+      S.replaceAll(data);
+      applySettings();
+      toast('Backup imported');
+    } catch (err) {
+      toast('That file isn’t a valid Lifelogs backup');
+    }
+  }
+
+  const round2 = (n) => Math.round(n * 100) / 100;
+  const minKey = (a, b) => (a < b ? a : b);
+
+  // Global keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable || modal.open) return;
+    const k = e.key;
+    if (k >= '1' && k <= '4') { location.hash = ['today', 'insights', 'trackers', 'settings'][Number(k) - 1]; }
+    else if (k === 'n' || k === 'N') { e.preventDefault(); openEditor(); }
+    else if (k === 't' || k === 'T') { selected = d.todayKey(); if (route !== 'today') location.hash = 'today'; else render(); }
+    else if (k === 'd' || k === 'D') {
+      const dark = document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+      S.setSetting('theme', dark ? 'light' : 'dark');
+    }
+    else if (k === '?') showShortcuts();
+    else if (route === 'today' && (k === 'ArrowLeft' || k === 'ArrowRight')) {
+      if (e.target.closest && e.target.closest('[data-drag]')) return;
+      const next = d.addDays(selected, k === 'ArrowLeft' ? -1 : 1);
+      if (next <= d.todayKey()) { selected = next; render(); }
+    }
+  });
+
+  modal.addEventListener('close', () => { modal.onclick = null; });
+
+  // Store → UI
+  S.subscribe((type, detail) => {
+    if (type === 'error') return toast(detail);
+    if (type === 'settings') {
+      applySettings();
+      if (detail === 'name') { if (route === 'today') render(); return; }
+      if (route === 'settings' && ['theme', 'accent', 'density'].includes(detail)) {
+        $$('[data-action="set"]', view).forEach((b) => b.setAttribute('aria-pressed', String(S.settings[b.dataset.key]) === b.dataset.value));
+        return;
+      }
+      render();
+      return;
+    }
+    if (type === 'trackers' || type === 'reset') render();
+    if (type === 'remote') { applySettings(); renderRemote(); }
+  });
+
+  // Changes from another device/tab: re-render in place, but never while you're typing.
+  let remotePending = false;
+  const isTyping = () => { const a = document.activeElement; return !!(a && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+  function renderRemote() {
+    if (isTyping() || modal.open) { remotePending = true; return; }
+    remotePending = false;
+    const y = window.scrollY;
+    render({ quiet: true });
+    window.scrollTo(0, y);
+  }
+  view.addEventListener('focusout', () => setTimeout(() => { if (remotePending) renderRemote(); }, 0));
+  modal.addEventListener('close', () => setTimeout(() => { if (remotePending) renderRemote(); }, 0));
+
+  // Day rollover (app left open overnight / resumed from background)
+  const checkRollover = () => {
+    const now = d.todayKey();
+    if (now !== lastToday) {
+      if (selected === lastToday) selected = now;
+      lastToday = now;
+      render();
+    }
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRollover(); });
+  setInterval(checkRollover, 60000);
+  window.addEventListener('pagehide', () => S.flush());
+
+  /* ======================================================================
+     PWA: install prompt + offline service worker
+     ====================================================================== */
+  let deferredInstall = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstall = e;
+    $('#installBtn').hidden = false;
+    if (route === 'settings') render();
+  });
+  window.addEventListener('appinstalled', () => { deferredInstall = null; $('#installBtn').hidden = true; toast('Lifelogs installed 🎉'); });
+  async function promptInstall() {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    await deferredInstall.userChoice;
+    deferredInstall = null;
+    $('#installBtn').hidden = true;
+  }
+  $('#installBtn').addEventListener('click', promptInstall);
+
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+
+  /* ======================================================================
+     Boot
+     ====================================================================== */
+  applySettings();
+  if (Y) {
+    Y.onFirstSyncConflict = chooseFirstSync;
+    Y.onRecovery = () => openNewPassword(true);
+    Y.onChange(updateSyncUI);
+    $('#syncChip').addEventListener('click', () => { location.hash = 'settings'; });
+    Y.init();
+    updateSyncUI();
+    setInterval(() => { if (Y.user) updateSyncUI(); }, 30000); // refresh "x min ago"
+  }
+  C.initHover($('#tooltip'));
+  initDrag();
+  window.addEventListener('hashchange', navigate);
+  navigate();
+
+  // Optional deep links from the manifest shortcuts: ?action=new
+  const params = new URLSearchParams(location.search);
+  if (params.get('action') === 'new') setTimeout(() => openEditor(), 100);
+})();

@@ -1,0 +1,6 @@
+# Local tooling / OS clutter
+.playwright-mcp/
+.vercel/
+node_modules/
+.DS_Store
+Thumbs.db

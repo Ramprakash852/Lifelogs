@@ -1,0 +1,381 @@
+/* =========================================================================
+   Lifelogs — account sync (Supabase)
+
+   Design
+   - Local-first: the app always reads/writes localStorage instantly and works
+     offline. Sync runs in the background.
+   - Data is split into small items: one per tracker, one per (day, tracker)
+     entry, plus one settings item. Each is a row in `pulse_items`.
+   - We keep a snapshot of what the server last confirmed for each item. Any
+     local item that differs from its snapshot is a pending change → pushed.
+     Items in the snapshot but gone locally → pushed as deletions (tombstones).
+   - Pull = "rows changed since my cursor" (server-side timestamps). Remote rows
+     are applied unless that item has a pending local change (then the local
+     edit wins and is pushed next) — per-item last-writer-wins.
+   - Realtime subscription applies other devices' changes within a second.
+   ========================================================================= */
+(function () {
+  'use strict';
+
+  const S = window.PulseStore;
+  const cfg = window.PULSE_CONFIG || {};
+  const TABLE = 'pulse_items';
+  const META_KEY = 'pulse.sync.v1';
+  const PAGE = 1000;
+  const BATCH = 500;
+  const OVERLAP_MS = 15000;            // re-read a small window to never miss late commits
+  const SYNCED_SETTINGS = ['name', 'accent', 'weekStart', 'quotes', 'celebrate'];  // theme/density/haptics stay per-device
+
+  const configured = !!(cfg.supabaseUrl && cfg.supabaseKey);
+  const available = configured && !!(window.supabase && window.supabase.createClient);
+
+  let client = null;
+  let user = null;
+  let channel = null;
+  let meta = loadMeta();
+  let status = !configured ? 'disabled' : !available ? 'unavailable' : 'signed-out';
+  let lastError = null;
+  let running = false, rerun = false, timer = null, pollTimer = null;
+  let handlingUser = Promise.resolve();
+  const listeners = new Set();
+
+  /* ---------------- persistence of sync metadata ---------------- */
+  function loadMeta() {
+    try { return Object.assign({ userId: null, cursor: null, snap: {}, lastSyncedAt: null }, JSON.parse(localStorage.getItem(META_KEY) || '{}')); }
+    catch (_) { return { userId: null, cursor: null, snap: {}, lastSyncedAt: null }; }
+  }
+  function saveMeta() { try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (_) {} }
+  function resetMeta(userId = null) { meta = { userId, cursor: null, snap: {}, lastSyncedAt: null }; saveMeta(); }
+
+  /* ---------------- helpers ---------------- */
+  // Canonical JSON (sorted keys) — Postgres jsonb reorders keys, so compare canonically.
+  function canon(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v === undefined ? null : v);
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    return '{' + Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  }
+  const idOf = (kind, key) => kind + ':' + key;
+  const splitId = (id) => { const i = id.indexOf(':'); return { kind: id.slice(0, i), key: id.slice(i + 1) }; };
+  const pick = (o, keys) => keys.reduce((a, k) => { if (o && o[k] !== undefined) a[k] = o[k]; return a; }, {});
+
+  /** Snapshot the current local state as sync items. */
+  function localItems() {
+    const st = S.state, m = new Map();
+    st.trackers.forEach((t, i) => m.set(idOf('tracker', t.id), { kind: 'tracker', key: t.id, data: Object.assign({}, t, { order: i }) }));
+    for (const day in st.entries) {
+      for (const tid in st.entries[day]) {
+        const key = `${day}|${tid}`;
+        m.set(idOf('entry', key), { kind: 'entry', key, data: { v: st.entries[day][tid] } });
+      }
+    }
+    m.set(idOf('settings', 'settings'), { kind: 'settings', key: 'settings', data: pick(st.settings, SYNCED_SETTINGS) });
+    return m;
+  }
+
+  /** Local items that differ from what the server last confirmed. */
+  function pendingChanges() {
+    const items = localItems(), out = [];
+    for (const [id, it] of items) {
+      const c = canon(it.data);
+      if (meta.snap[id] !== c) out.push({ id, kind: it.kind, key: it.key, data: it.data, deleted: false, c });
+    }
+    for (const id in meta.snap) {
+      if (!items.has(id)) { const { kind, key } = splitId(id); out.push({ id, kind, key, data: null, deleted: true, c: null }); }
+    }
+    return out;
+  }
+
+  /* ---------------- status ---------------- */
+  function setStatus(s, err) {
+    status = s;
+    lastError = err ? (err.message || String(err)) : null;
+    if (err) console.warn('Lifelogs sync:', err);
+    listeners.forEach((fn) => fn(api.info()));
+  }
+
+  /* ---------------- apply remote rows to local state ---------------- */
+  function applyRemote(rows, { force = false } = {}) {
+    if (!rows || !rows.length) return false;
+    const st = S.state;
+    const local = localItems();
+    const orderOf = {};
+    let changed = false, trackersTouched = false;
+
+    for (const r of rows) {
+      if (!r || !r.kind || r.key == null) continue;
+      const id = idOf(r.kind, r.key);
+      const localC = local.has(id) ? canon(local.get(id).data) : undefined;
+      const remoteC = r.deleted ? undefined : canon(r.data);
+      const pending = localC !== meta.snap[id];        // un-pushed local edit for this item
+      if (pending && !force) continue;                  // local edit wins; it will be pushed
+      if (remoteC === localC) {                         // already identical
+        if (remoteC === undefined) delete meta.snap[id]; else meta.snap[id] = remoteC;
+        continue;
+      }
+
+      if (r.kind === 'entry') {
+        const bar = r.key.indexOf('|');
+        const day = r.key.slice(0, bar), tid = r.key.slice(bar + 1);
+        if (r.deleted || !r.data) {
+          if (st.entries[day]) { delete st.entries[day][tid]; if (!Object.keys(st.entries[day]).length) delete st.entries[day]; }
+        } else {
+          (st.entries[day] ||= {})[tid] = r.data.v;
+        }
+      } else if (r.kind === 'tracker') {
+        const idx = st.trackers.findIndex((t) => t.id === r.key);
+        if (r.deleted || !r.data) {
+          if (idx >= 0) st.trackers.splice(idx, 1);
+        } else {
+          const t = Object.assign({}, r.data);
+          orderOf[t.id] = Number(t.order);
+          delete t.order;
+          if (idx >= 0) st.trackers[idx] = t; else st.trackers.push(t);
+        }
+        trackersTouched = true;
+      } else if (r.kind === 'settings' && !r.deleted && r.data) {
+        Object.assign(st.settings, pick(r.data, SYNCED_SETTINGS));
+      }
+      if (remoteC === undefined) delete meta.snap[id]; else meta.snap[id] = remoteC;
+      changed = true;
+    }
+
+    if (trackersTouched) {
+      const pos = new Map(st.trackers.map((t, i) => [t.id, Number.isFinite(orderOf[t.id]) ? orderOf[t.id] : i]));
+      st.trackers.sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    }
+    saveMeta();
+    if (changed) S.touch('remote');
+    return changed;
+  }
+
+  /* ---------------- network ---------------- */
+  async function fetchSince(cursor) {
+    const rows = [];
+    for (let from = 0; ; from += PAGE) {
+      let q = client.from(TABLE)
+        .select('kind,key,data,deleted,updated_at')
+        .eq('user_id', user.id)
+        .order('updated_at', { ascending: true })
+        .order('kind', { ascending: true })
+        .order('key', { ascending: true })
+        .range(from, from + PAGE - 1);
+      if (cursor) q = q.gt('updated_at', new Date(Date.parse(cursor) - OVERLAP_MS).toISOString());
+      const { data, error } = await q;
+      if (error) throw error;
+      rows.push(...data);
+      if (data.length < PAGE) break;
+    }
+    return rows;
+  }
+  function advanceCursor(rows) {
+    for (const r of rows) {
+      const t = Date.parse(r.updated_at);
+      if (Number.isFinite(t) && (!meta.cursor || t > Date.parse(meta.cursor))) meta.cursor = new Date(t).toISOString();
+    }
+    saveMeta();
+  }
+
+  async function push() {
+    const changes = pendingChanges();
+    for (let i = 0; i < changes.length; i += BATCH) {
+      const batch = changes.slice(i, i + BATCH);
+      const rows = batch.map((c) => ({ user_id: user.id, kind: c.kind, key: c.key, data: c.data, deleted: c.deleted }));
+      const { error } = await client.from(TABLE).upsert(rows, { onConflict: 'user_id,kind,key' });
+      if (error) throw error;
+      for (const c of batch) { if (c.deleted) delete meta.snap[c.id]; else meta.snap[c.id] = c.c; }
+      saveMeta();
+    }
+    return changes.length;
+  }
+
+  /** Pull then push. Safe to call any time; concurrent calls coalesce. */
+  async function sync() {
+    if (!client || !user) return;
+    if (running) { rerun = true; return; }
+    if (navigator.onLine === false) { setStatus('offline'); return; }   // 'online' event resumes
+    running = true;
+    setStatus('syncing');
+    // The client retries failed requests internally; if that drags on, tell the user we're waiting.
+    const slow = setTimeout(() => { if (running) setStatus('offline'); }, 8000);
+    try {
+      const rows = await fetchSince(meta.cursor);
+      applyRemote(rows);
+      advanceCursor(rows);
+      await push();
+      meta.lastSyncedAt = new Date().toISOString(); saveMeta();
+      setStatus('synced');
+    } catch (err) {
+      setStatus(navigator.onLine === false ? 'offline' : 'error', navigator.onLine === false ? null : err);
+    } finally {
+      clearTimeout(slow);
+      running = false;
+      if (rerun) { rerun = false; schedule(250); }
+    }
+  }
+  function schedule(ms = 900) {
+    clearTimeout(timer);
+    timer = setTimeout(sync, ms);
+  }
+
+  /** First time this account is used on this device: decide how to combine data. */
+  async function firstSync() {
+    setStatus('syncing');
+    resetMeta(user.id);
+    const rows = await fetchSince(null);
+    const remoteHasData = rows.some((r) => !r.deleted && r.kind !== 'settings');
+    const st = S.state;
+    const localHasData = st.trackers.length > 0 || Object.keys(st.entries).length > 0;
+
+    let mode = 'merge';
+    if (localHasData && remoteHasData && api.onFirstSyncConflict) {
+      mode = await api.onFirstSyncConflict({
+        localTrackers: st.trackers.length,
+        remoteTrackers: rows.filter((r) => r.kind === 'tracker' && !r.deleted).length,
+      });
+    }
+    if (mode === 'replace' || !localHasData) {
+      st.trackers.length = 0;
+      for (const k of Object.keys(st.entries)) delete st.entries[k];
+      applyRemote(rows, { force: true });
+      S.touch('remote');
+    } else {
+      // Merge: account settings win; for trackers & entries the device's copy wins on conflicts.
+      applyRemote(rows.filter((r) => r.kind === 'settings'), { force: true });
+      applyRemote(rows.filter((r) => r.kind !== 'settings'));
+    }
+    advanceCursor(rows);
+    await push();
+    meta.lastSyncedAt = new Date().toISOString(); saveMeta();
+    setStatus('synced');
+  }
+
+  function subscribe() {
+    unsubscribe();
+    try {
+      channel = client
+        .channel('pulse-' + user.id)
+        .on('postgres_changes', { event: '*', schema: 'public', table: TABLE, filter: `user_id=eq.${user.id}` }, (payload) => {
+          const row = payload && payload.new;
+          if (row && row.kind) applyRemote([row]);
+        })
+        .subscribe((s) => { if (s === 'SUBSCRIBED') schedule(0); });
+    } catch (err) { console.warn('Lifelogs realtime unavailable', err); }
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => { if (!document.hidden) sync(); }, 60000); // safety net if realtime drops
+  }
+  function unsubscribe() {
+    clearInterval(pollTimer);
+    if (channel && client) { try { client.removeChannel(channel); } catch (_) {} }
+    channel = null;
+  }
+
+  async function handleUser(u) {
+    if (u && user && u.id === user.id) return;          // same session refreshed
+    if (!u) {
+      if (user) unsubscribe();
+      user = null;
+      setStatus(configured && available ? 'signed-out' : status);
+      return;
+    }
+    user = u;
+    try {
+      if (meta.userId && meta.userId !== u.id) {
+        // A different account was last synced on this device — don't mix their data.
+        S.state.trackers.length = 0;
+        for (const k of Object.keys(S.state.entries)) delete S.state.entries[k];
+        S.touch('remote');
+        resetMeta(u.id);
+      }
+      if (meta.userId !== u.id) await firstSync(); else await sync();
+    } catch (err) {
+      setStatus(navigator.onLine === false ? 'offline' : 'error', err);
+    }
+    subscribe();
+  }
+
+  const appUrl = () => location.origin + location.pathname;
+  const friendly = (error) => {
+    if (!error) return null;
+    const m = error.message || String(error);
+    if (/invalid login credentials/i.test(m)) return 'Wrong email or password.';
+    if (/email not confirmed/i.test(m)) return 'Please confirm your email first — check your inbox.';
+    if (/already registered|already exists/i.test(m)) return 'An account with this email already exists. Try signing in.';
+    if (/password should be at least/i.test(m)) return m;
+    if (/failed to fetch|network/i.test(m)) return 'Can’t reach the sync server. Check your connection.';
+    return m;
+  };
+
+  /* ---------------- public API ---------------- */
+  const api = {
+    get configured() { return configured; },
+    get available() { return available; },
+    get user() { return user; },
+    googleEnabled: !!cfg.googleSignIn,
+    onFirstSyncConflict: null,   // async ({localTrackers, remoteTrackers}) => 'merge' | 'replace'
+    onRecovery: null,            // called when a password-reset link was opened
+
+    info() {
+      return { status, user, email: user && user.email, lastSyncedAt: meta.lastSyncedAt, error: lastError, pending: user ? pendingChanges().length : 0 };
+    },
+    onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+
+    async signIn(email, password) {
+      const { error } = await client.auth.signInWithPassword({ email, password });
+      return { error: friendly(error) };
+    },
+    async signUp(email, password) {
+      const { data, error } = await client.auth.signUp({ email, password, options: { emailRedirectTo: appUrl() } });
+      if (error) return { error: friendly(error) };
+      // Supabase hides whether an email already exists: an empty identities list means it does.
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) return { error: 'An account with this email already exists. Try signing in.' };
+      return { needsConfirmation: !data.session };
+    },
+    async signInWithGoogle() {
+      const { error } = await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: appUrl() } });
+      return { error: friendly(error) };
+    },
+    async resetPassword(email) {
+      const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: appUrl() });
+      return { error: friendly(error) };
+    },
+    async updatePassword(password) {
+      const { error } = await client.auth.updateUser({ password });
+      return { error: friendly(error) };
+    },
+    /** Sign out of this device. Optionally remove the local copy of the data. */
+    async signOut({ wipe = true } = {}) {
+      unsubscribe();
+      const u = user;
+      user = null;                       // stop syncing before touching local data
+      try { await client.auth.signOut({ scope: 'local' }); } catch (_) {}
+      if (wipe) { resetMeta(null); S.clearAll(); }
+      else if (u) { meta.userId = null; saveMeta(); }
+      setStatus('signed-out');
+    },
+    syncNow() { return sync(); },
+    pendingCount() { return user ? pendingChanges().length : 0; },
+
+    init() {
+      if (!available) { setStatus(status); return; }
+      client = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' },
+      });
+      client.auth.onAuthStateChange((event, session) => {
+        if (event === 'PASSWORD_RECOVERY' && api.onRecovery) setTimeout(() => api.onRecovery(), 0);
+        const u = session ? session.user : null;
+        // Defer heavy work outside the auth callback; serialize user changes.
+        setTimeout(() => { handlingUser = handlingUser.then(() => handleUser(u)); }, 0);
+      });
+      // Local edits → push shortly after (debounced).
+      S.subscribe((type) => { if (user && type !== 'remote') schedule(); });
+      window.addEventListener('online', () => { if (user) schedule(0); });
+      window.addEventListener('offline', () => { if (user) setStatus('offline'); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && user) schedule(0); });
+      window.addEventListener('pagehide', () => { if (user && pendingChanges().length) sync(); });
+      // Another tab on this device synced → adopt its bookkeeping so we don't re-push its work.
+      window.addEventListener('storage', (e) => { if (e.key === META_KEY) meta = loadMeta(); });
+    },
+  };
+
+  window.PulseSync = api;
+})();
