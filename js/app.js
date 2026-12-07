@@ -1773,13 +1773,35 @@
   async function testReminder(el) {
     el.disabled = true;
     try {
-      const { data, error } = await Y.client.functions.invoke('send-reminders', { body: { test: true } });
+      const { data, error } = await Y.client.functions.invoke('send-reminders', { body: { test: true, vapid: VAPID_KEY } });
       if (error) throw error;
-      toast(data && data.sent ? `Test sent to ${data.sent === 1 ? 'this device' : data.sent + ' devices'}. It should arrive in a few seconds.` : 'No devices are registered. Turn reminders off and on again.');
+      toast(testResultText(data || {}), { duration: 6000 });
     } catch (err) {
       console.warn('Lifelogs reminders:', err);
-      toast('Couldn’t reach the reminder service. Is the send-reminders function deployed?');
+      toast(await testErrorText(err), { duration: 9000 });
     } finally { el.disabled = false; }
+  }
+  function testResultText(d) {
+    const rejected = Array.isArray(d.rejected) ? d.rejected : [];
+    if (d.sent) return `Test sent to ${d.sent === 1 ? '1 device' : d.sent + ' devices'}. It should arrive in a few seconds.`;
+    if (rejected.includes(403) || rejected.includes(401)) return 'The push service refused the reminder (403). The VAPID keys in Supabase don’t match the ones this device subscribed with. Fix the keys, then turn reminders off and on again.';
+    if (d.removed) return 'This device’s notification subscription had expired. Turn reminders off and on again, then send another test.';
+    if (rejected.length) return `The push service refused the reminder (${rejected.join(', ') || 'error'}). Check the send-reminders logs in Supabase.`;
+    return 'No devices are registered. Turn reminders off and on again.';
+  }
+  async function testErrorText(err) {
+    const res = err && err.context;
+    if (!res || typeof res.status !== 'number') return 'Couldn’t reach the reminder service. Check your connection and try again.';
+    let body = {};
+    try { body = await res.clone().json(); } catch { /* not JSON */ }
+    const code = body && body.error;
+    if (res.status === 404) return 'The reminder service isn’t set up yet. Deploy the send-reminders function in Supabase.';
+    if (res.status === 401) return 'Your sign-in couldn’t be confirmed. Sign out, sign in again and retry.';
+    if (code === 'vapid_missing') return 'Reminder setup: the VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY secrets are missing in Supabase.';
+    if (code === 'vapid_invalid') return 'Reminder setup: a VAPID secret in Supabase is malformed. Paste only the key itself, with no spaces, quotes or name.';
+    if (code === 'vapid_pair_mismatch') return 'Reminder setup: VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in Supabase aren’t a matching pair.';
+    if (code === 'vapid_app_mismatch') return 'Reminder setup: VAPID_PUBLIC_KEY in Supabase is different from vapidPublicKey in js/config.js. They must be the same key.';
+    return `The reminder service hit an error (${res.status}). Check Edge Functions → send-reminders → Logs in Supabase.`;
   }
 
   /* ======================================================================

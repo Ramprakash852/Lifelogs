@@ -19,6 +19,8 @@
 type DenoLike = { env: { get(k: string): string | undefined }; serve(h: (r: Request) => Response | Promise<Response>): unknown };
 const DENO = (globalThis as unknown as { Deno?: DenoLike }).Deno;
 const env = (k: string) => DENO?.env.get(k) ?? '';
+/** Secrets pasted into the dashboard often pick up spaces, quotes or a "NAME=" prefix — tolerate that. */
+const secret = (k: string) => env(k).trim().replace(/^[A-Z_]+\s*[=:]\s*/, '').replace(/^["']+|["']+$/g, '').trim();
 const enc = new TextEncoder();
 
 /* ---------------- encoding helpers ---------------- */
@@ -94,6 +96,29 @@ export async function vapidAuthorization(endpoint: string, subject: string, publ
   const claims = b64u.encode(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: subject })));
   const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${head}.${claims}`)));
   return `vapid t=${head}.${claims}.${b64u.encode(sig)}, k=${publicKey}`;
+}
+
+/** Checks the VAPID secrets before any push: valid base64url, right sizes, and both halves of the same pair. */
+class ConfigError extends Error {}
+let vapidChecked = '';
+export async function checkVapid(publicKey: string, privateKey: string): Promise<void> {
+  if (!publicKey || !privateKey) throw new ConfigError('vapid_missing');
+  if (vapidChecked === publicKey + privateKey) return;
+  let pub: Uint8Array, priv: Uint8Array;
+  try { pub = b64u.decode(publicKey); priv = b64u.decode(privateKey); } catch { throw new ConfigError('vapid_invalid'); }
+  if (pub.length !== 65 || pub[0] !== 4 || priv.length !== 32) throw new ConfigError('vapid_invalid');
+  try {
+    const sk = await crypto.subtle.importKey('jwk',
+      { kty: 'EC', crv: 'P-256', d: privateKey, x: b64u.encode(pub.slice(1, 33)), y: b64u.encode(pub.slice(33, 65)), ext: true },
+      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const pk = await crypto.subtle.importKey('raw', pub, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const probe = enc.encode('lifelogs');
+    const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, sk, probe);
+    if (!(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pk, sig, probe))) throw new ConfigError('vapid_pair_mismatch');
+  } catch (err) {
+    throw err instanceof ConfigError ? err : new ConfigError('vapid_pair_mismatch');
+  }
+  vapidChecked = publicKey + privateKey;
 }
 
 /** Only real browser push services — never let a stored endpoint point anywhere else. */
@@ -191,6 +216,14 @@ async function userDay(userId: string, day: string) {
   return dayStatus(trackers.map((r) => ({ ...(r.data || {}), id: r.key })), values, day);
 }
 
+/** Push services want "mailto:…" or "https://…"; accept a bare email too. */
+function vapidSubject(): string {
+  const s = secret('VAPID_SUBJECT');
+  if (/^(mailto:\S+@\S+|https:\/\/\S+)$/i.test(s)) return s;
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s)) return `mailto:${s}`;
+  return 'mailto:reminders@lifelogs.app';
+}
+
 export async function send(sub: Sub, message: { title: string; body: string }): Promise<number> {
   if (!isPushEndpoint(sub.endpoint)) return 410;   // treat as gone; row gets removed
   const payload = enc.encode(JSON.stringify({ ...message, url: './#today', tag: 'lifelogs-daily' }));
@@ -200,7 +233,7 @@ export async function send(sub: Sub, message: { title: string; body: string }): 
     headers: {
       'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream',
       TTL: '14400', Urgency: 'normal', Topic: 'lifelogs-daily',
-      Authorization: await vapidAuthorization(sub.endpoint, env('VAPID_SUBJECT') || 'mailto:reminders@lifelogs.app', env('VAPID_PUBLIC_KEY'), env('VAPID_PRIVATE_KEY')),
+      Authorization: await vapidAuthorization(sub.endpoint, vapidSubject(), secret('VAPID_PUBLIC_KEY'), secret('VAPID_PRIVATE_KEY')),
     },
     body,
   });
@@ -238,18 +271,27 @@ async function runScheduled() {
 /** "Send test" from the app: every device of the signed-in user gets a notification now. */
 async function runTest(userId: string) {
   const subs = await rest(`lifelogs_push?select=*&user_id=eq.${encodeURIComponent(userId)}`) as Sub[];
-  let sent = 0;
+  let sent = 0, removed = 0;
+  const rejected: number[] = [];   // push-service status codes, so the app can say why
   for (const sub of subs) {
-    const local = localNow(new Date(), sub.tz);
-    const msg = buildMessage(await userDay(userId, local.day));
-    const at = String(sub.remind_at || '20:00').slice(0, 5);
-    const status = await send(sub, {
-      title: 'Reminders are on ✓',
-      body: msg ? `At ${at} you’ll get a nudge like: “${msg.body}”` : `You’ll get a nudge at ${at} on days when something is still left to log.`,
-    });
-    if (gone(status)) await removeSub(sub.id); else if (status < 300) sent++;
+    try {
+      const local = localNow(new Date(), sub.tz);
+      const msg = buildMessage(await userDay(userId, local.day));
+      const at = String(sub.remind_at || '20:00').slice(0, 5);
+      const status = await send(sub, {
+        title: 'Reminders are on ✓',
+        body: msg ? `At ${at} you’ll get a nudge like: “${msg.body}”` : `You’ll get a nudge at ${at} on days when something is still left to log.`,
+      });
+      if (gone(status)) { removed++; await removeSub(sub.id); }
+      else if (status >= 200 && status < 300) sent++;
+      else { rejected.push(status); console.warn('test push rejected', status); }
+    } catch (err) {
+      if (err instanceof ConfigError) throw err;
+      rejected.push(0);
+      console.error('test push error', err);
+    }
   }
-  return { sent, devices: subs.length };
+  return { sent, devices: subs.length, removed, rejected };
 }
 
 /* ---------------- HTTP entry ---------------- */
@@ -269,20 +311,30 @@ function sameSecret(a: string, b: string): boolean {
 export async function handle(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json(405, { error: 'POST only' });
-  if (!env('VAPID_PUBLIC_KEY') || !env('VAPID_PRIVATE_KEY')) return json(500, { error: 'VAPID keys are not configured' });
+  const pub = secret('VAPID_PUBLIC_KEY'), priv = secret('VAPID_PRIVATE_KEY');
   try {
-    if (sameSecret(req.headers.get('x-cron-secret') || '', env('REMINDER_CRON_SECRET'))) return json(200, await runScheduled());
-    const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-    if (token && token.split('.').length === 3) {
-      const res = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, { headers: { apikey: secretKey(), Authorization: `Bearer ${token}` } });
-      if (res.ok) {
-        const user = await res.json();
-        if (user && user.id) return json(200, await runTest(user.id));
-      }
+    if (sameSecret(req.headers.get('x-cron-secret') || '', secret('REMINDER_CRON_SECRET'))) {
+      await checkVapid(pub, priv);
+      return json(200, await runScheduled());
     }
-    return json(401, { error: 'unauthorized' });
+    const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token || token.split('.').length !== 3) return json(401, { error: 'unauthorized' });
+    const res = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, { headers: { apikey: secretKey(), Authorization: `Bearer ${token}` } });
+    if (!res.ok) {
+      console.warn('auth check failed', res.status, (await res.text()).slice(0, 200));
+      return json(401, { error: 'unauthorized', auth: res.status });
+    }
+    const user = await res.json();
+    if (!user || !user.id) return json(401, { error: 'unauthorized' });
+    await checkVapid(pub, priv);
+    // The app sends the public key it subscribed with; a different key in Supabase means every push is refused.
+    let body: { vapid?: unknown } = {};
+    try { body = await req.json(); } catch { /* empty body is fine */ }
+    if (typeof body.vapid === 'string' && body.vapid && body.vapid !== pub) return json(500, { error: 'vapid_app_mismatch' });
+    return json(200, await runTest(user.id));
   } catch (err) {
     console.error(err);
+    if (err instanceof ConfigError) return json(500, { error: err.message });
     return json(500, { error: 'reminder run failed' });
   }
 }
