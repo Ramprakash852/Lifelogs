@@ -6,6 +6,7 @@
 
   const S = window.PulseStore;
   const C = window.PulseCharts;
+  const I = window.PulseInsights;
   const { esc } = C;
   const d = S.dates;
 
@@ -19,20 +20,6 @@
   const COLOR_NAMES = ['Blue', 'Orange', 'Aqua', 'Yellow', 'Pink', 'Green', 'Violet', 'Red'];
   const EMOJIS = ('✨ 💧 🏋️ 🏃 🚶 🚴 🧘 🤸 🏊 ⚽ 🎾 🧗 📚 📖 📝 ✍️ 🎓 💻 🧠 🎯 🎨 🎸 🎹 🎧 📷 🌱 🌳 🌤️ 🌙 😴 ☀️ ⚡ ❤️ 😊 🙏 💊 🍎 🥗 🥦 🍬 ☕ 🍷 🚭 📵 💰 💸 🧹 🧺 🐶 🐱 👪 💬 📞 🧴 🦷 ⚖️ 👟 🔥 ⭐ 🏆 ⏰ 📅 ✅')
     .split(' ');
-  const QUOTES = [
-    'Small steps every day add up to big change.',
-    'You don’t have to be perfect — just consistent.',
-    'Progress, not perfection.',
-    'Show up today. Future you is watching.',
-    'One good day is a seed. A streak is a garden.',
-    'Momentum loves a tiny start.',
-    'Make it easy, make it obvious, make it yours.',
-    'The best time to start was yesterday. The next best is now.',
-    'Track it, see it, grow it.',
-    'Missed a day? Never miss two.',
-    'Your habits are votes for who you want to be.',
-    'Be proud of the little wins.',
-  ];
 
   let route = 'today';
   let selected = d.todayKey();
@@ -87,7 +74,6 @@
     const name = S.settings.name.trim();
     return name ? `${part}, ${esc(name)}` : part;
   }
-  const quoteFor = (k) => QUOTES[(d.diffDays('2024-01-01', k) % QUOTES.length + QUOTES.length) % QUOTES.length];
   const icon = (name) => ({
     check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
     left: '<svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>',
@@ -126,7 +112,7 @@
   const ROUTES = { today: renderToday, insights: renderInsights, trackers: renderTrackers, settings: renderSettings };
   function navigate() {
     const r = (location.hash || '#today').slice(1);
-    route = ROUTES[r] ? r : 'today';
+    route = Object.prototype.hasOwnProperty.call(ROUTES, r) ? r : 'today';
     $$('.nav__link').forEach((a) => { if (a.dataset.route === route) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     render();
   }
@@ -137,6 +123,54 @@
     else { view.style.animation = 'none'; void view.offsetWidth; view.style.animation = ''; }
     ROUTES[route]();
     document.title = `${route[0].toUpperCase() + route.slice(1)} · Lifelogs`;
+    typeAll(view);
+  }
+
+  /* ======================================================================
+     Smart text — written from the user's data, revealed with a typing effect.
+     Text is only re-typed when it changes; reduced-motion users see it instantly.
+     ====================================================================== */
+  const typed = new Map();          // key → last text fully shown
+  let typeRun = 0;
+  const reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
+  /** Markup for one smart sentence. The screen-reader copy is static; the visible copy is typed. */
+  function aiText(key, text) {
+    return `<span class="sr-only">${esc(text)}</span><span class="ai-typed" aria-hidden="true" data-key="${esc(key)}" data-text="${esc(text)}"></span>`;
+  }
+  function aiBadge(label) {
+    return `<span class="ai-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l1.9 5.6 5.6 1.9-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg>${esc(label)}</span>`;
+  }
+
+  function typeAll(root) {
+    const els = [...root.querySelectorAll('.ai-typed')];
+    if (!els.length) return;
+    const run = ++typeRun;
+    const queue = [];
+    for (const el of els) {
+      const text = el.dataset.text || '';
+      if (reduceMotion.matches || typed.get(el.dataset.key) === text) el.textContent = text;
+      else queue.push(el);
+    }
+    (async () => {
+      for (const el of queue) {
+        const text = el.dataset.text || '';
+        const card = el.closest('.ai-note, .ai-card');
+        card && card.classList.add('is-thinking');
+        el.classList.add('is-typing');
+        // ~1.1s per sentence whatever its length, at least 2 characters per frame for long text
+        const step = Math.max(1, Math.ceil(text.length / 70));
+        for (let i = 0; i <= text.length; i += step) {
+          if (run !== typeRun || !el.isConnected) return;
+          el.textContent = text.slice(0, i);
+          await new Promise((r) => setTimeout(r, 16));
+        }
+        el.textContent = text;
+        el.classList.remove('is-typing');
+        card && card.classList.remove('is-thinking');
+        typed.set(el.dataset.key, text);
+      }
+    })();
   }
 
   /* ======================================================================
@@ -154,10 +188,10 @@
         <div class="empty">
           <div class="emoji">🌱</div>
           <h2>Start tracking what matters</h2>
-          <p>Create your own trackers — habits, counters, durations, moods, measurements or journals — or explore Lifelogs with sample data.</p>
+          <p>Create a tracker for anything: habits, counters, time spent, moods, measurements or a daily journal. Or start from a ready-made template.</p>
           <div class="row">
             <button class="btn" data-action="new-tracker">${icon('plus')} Create a tracker</button>
-            <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Try with sample data</button>
+            <a class="btn btn--ghost" href="#trackers">${icon('sparkle')} Browse templates</a>
           </div>
         </div>`;
       return;
@@ -189,7 +223,7 @@
           <div class="hero__date">${esc(dateLabel)}</div>
           <h1>${isToday ? greeting() : 'Looking back'}</h1>
           ${isToday
-            ? (S.settings.quotes ? `<p class="hero__quote">“${esc(quoteFor(selected))}”</p>` : '')
+            ? (S.settings.quotes ? `<div class="ai-note">${aiBadge('Daily insight')}<p class="ai-note__text">${aiText('hero', I.today(selected))}</p></div>` : '')
             : `<p class="hero__quote" style="font-style:normal">You’re editing a past day. <button class="btn btn--ghost btn--sm" data-action="go-today">Back to today</button></p>`}
         </div>
         <div class="hero__ring" role="img" aria-label="${p.done} of ${p.total} trackers complete">
@@ -273,7 +307,7 @@
         body = `
           <div class="counter">
             <button class="round-btn" data-action="num-step" data-dir="-1" aria-label="Decrease by ${step}">−</button>
-            <input class="input" type="number" inputmode="decimal" step="any" data-action="number" value="${v ?? ''}"
+            <input class="input" type="number" inputmode="decimal" step="any" data-action="number" value="${esc(v ?? '')}"
               placeholder="${prev ? esc(String(prev.value)) : 'Enter value'}" aria-label="${name} value" style="text-align:center;font-size:20px;font-weight:650">
             <button class="round-btn round-btn--primary" data-action="num-step" data-dir="1" aria-label="Increase by ${step}">+</button>
           </div>
@@ -346,7 +380,19 @@
     }
     const week = $('#week', view);
     if (week) week.innerHTML = weekHTML();
+    // Re-write the daily insight once the user pauses (so rapid taps don't restart the typing).
+    clearTimeout(heroTimer);
+    heroTimer = setTimeout(() => {
+      const span = $('#hero .ai-typed[data-key="hero"]', view);
+      if (!span || !span.isConnected) return;
+      const text = I.today(selected);
+      if (span.dataset.text === text) return;
+      span.dataset.text = text;
+      if (span.previousElementSibling) span.previousElementSibling.textContent = text;
+      typeAll($('#hero', view));
+    }, 450);
   }
+  let heroTimer = null;
 
   /** Central logging function used by every control on the Today view. */
   function log(id, value, { refresh = true } = {}) {
@@ -380,9 +426,8 @@
     if (!trackers.length) {
       view.innerHTML = `${pageHead('Insights', 'Patterns, streaks and trends across everything you track.')}
         <div class="empty"><div class="emoji">📈</div><h2>No data yet</h2>
-        <p>Create a tracker and log a few days — your insights will appear here.</p>
-        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} Create a tracker</button>
-        <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Try with sample data</button></div></div>`;
+        <p>Create a tracker and log a few days. Your patterns, streaks and a written summary will appear here.</p>
+        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} Create a tracker</button></div></div>`;
       return;
     }
     if (!ui.detailId || !trackers.some((t) => t.id === ui.detailId)) ui.detailId = trackers[0].id;
@@ -423,7 +468,12 @@
         <span class="muted" style="font-size:13.5px">${esc(C.shortDate(from))} – ${esc(C.shortDate(to))}</span>
       </div>
 
-      <div class="grid grid--4">
+      <section class="card ai-card" aria-label="Smart summary">
+        <div class="ai-card__head">${aiBadge('Smart summary')}<span class="muted">Written from your data · ${n >= 365 ? 'past year' : `last ${n} days`}</span></div>
+        <ul class="ai-list">${I.summary(from, to, n).map((line, i) => `<li>${aiText(`sum-${i}`, line)}</li>`).join('')}</ul>
+      </section>
+
+      <div class="grid grid--4 mt">
         <div class="card stat">
           <span class="stat__label">Completion rate</span>
           <span class="stat__value">${Math.round(curPct * 100)}%</span>
@@ -490,7 +540,8 @@
     const avgText = average == null ? '—' : t.type === 'duration' ? fmtDuration(average) : t.type === 'rating' ? `${FACES[Math.round(average) - 1]} ${average.toFixed(1)}` : C.compact(Math.round(average * 10) / 10);
 
     const tiles = `
-      <div class="grid grid--4">
+      <div class="ai-note ai-note--card card">${aiBadge(`About ${t.name}`)}<p class="ai-note__text">${aiText('detail', I.tracker(t, from, to, n))}</p></div>
+      <div class="grid grid--4 mt">
         <div class="card stat"><span class="stat__label">Current streak</span><span class="stat__value">${st.current}</span><div class="stat__delta">${st.current >= 3 ? '🔥 Keep it going' : 'days in a row'}</div></div>
         <div class="card stat"><span class="stat__label">Best streak</span><span class="stat__value">${st.best}</span><div class="stat__delta">days, all time</div></div>
         <div class="card stat"><span class="stat__label">Completion</span><span class="stat__value">${Math.round(r.pct * 100)}%</span><div class="stat__delta">${r.done} of ${r.total} scheduled days</div></div>
@@ -604,9 +655,8 @@
       ${pageHead('Trackers', 'Build your own system. Drag to reorder.', `<button class="btn" data-action="new-tracker">${icon('plus')} New tracker</button>`)}
       ${active.length ? `<div class="tlist" id="tlist">${active.map(rowHTML).join('')}</div>` : `
         <div class="empty"><div class="emoji">🧩</div><h2>No trackers yet</h2>
-        <p>Pick from templates or design your own from scratch.</p>
-        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} New tracker</button>
-        <button class="btn btn--ghost" data-action="demo">${icon('sparkle')} Load sample data</button></div></div>`}
+        <p>Pick a template below or design your own from scratch.</p>
+        <div class="row"><button class="btn" data-action="new-tracker">${icon('plus')} New tracker</button></div></div>`}
       ${archived.length ? `
         <div class="section-title"><h2>Archived</h2>
           <span><button class="btn btn--ghost btn--sm" data-action="toggle-archived">${ui.showArchived ? 'Hide' : `Show ${archived.length}`}</button></span></div>
@@ -837,12 +887,13 @@
         <div class="modal__head"><h2 id="modalTitle">${esc(title)}</h2></div>
         <div class="modal__body"><p class="muted">${message}</p></div>
         <div class="modal__foot"><button class="btn btn--ghost" data-no>Cancel</button><button class="btn ${danger ? 'btn--danger' : ''}" data-yes>${esc(ok)}</button></div>`;
-      const done = (v) => { closeModal(); resolve(v); };
+      const onCancel = () => done(false);
+      const done = (v) => { modal.removeEventListener('cancel', onCancel); closeModal(); resolve(v); };
       modal.onclick = (e) => {
         if (e.target === modal || e.target.closest('[data-no]')) done(false);
         else if (e.target.closest('[data-yes]')) done(true);
       };
-      modal.addEventListener('cancel', () => resolve(false), { once: true });
+      modal.addEventListener('cancel', onCancel);
       openModal();
       $('[data-no]', modal).focus();
     });
@@ -905,7 +956,7 @@
         <section class="card">
           <h2>Behavior</h2>
           <div class="setting"><div class="setting__text"><strong>Week starts on</strong><span>Week strip, heatmap and charts</span></div>${seg('weekStart', [[1, 'Monday'], [0, 'Sunday']])}</div>
-          ${sw('quotes', 'Daily motivation', 'Show a short quote on the Today screen')}
+          ${sw('quotes', 'Daily insight', 'Show a personal message written from your data on the Today screen')}
           ${sw('celebrate', 'Celebrations', 'Confetti when you finish everything for the day')}
           ${sw('haptics', 'Haptic feedback', 'Gentle vibration on supported phones')}
         </section>
@@ -925,8 +976,8 @@
             <button class="btn btn--ghost btn--sm" data-action="import">${icon('upload')} Import</button></div></div>
           <div class="setting"><div class="setting__text"><strong>Spreadsheet</strong><span>Open in Excel, Numbers or Google Sheets</span></div>
             <button class="btn btn--ghost btn--sm" data-action="export-csv">${icon('download')} Export CSV</button></div>
-          <div class="setting"><div class="setting__text"><strong>Sample data</strong><span>Replace everything with ~6 months of demo data</span></div>
-            <button class="btn btn--ghost btn--sm" data-action="demo">${icon('sparkle')} Load demo</button></div>
+          <div class="setting"><div class="setting__text"><strong>Try sample data</strong><span>Explore Lifelogs with about 6 months of example data. Replaces what’s on this device.</span></div>
+            <button class="btn btn--ghost btn--sm" data-action="demo">${icon('sparkle')} Load sample data</button></div>
           <div class="setting"><div class="setting__text"><strong>Erase all data</strong><span>Deletes all trackers and entries. Settings are kept.</span></div>
             <button class="btn btn--danger btn--sm" data-action="erase">${icon('trash')} Erase</button></div>
         </section>
@@ -1013,15 +1064,19 @@
   }
 
   async function loadDemo() {
-    if (S.state.trackers.length) {
-      const ok = await confirmDialog({ title: 'Load sample data?', message: signedIn()
-        ? 'This replaces all trackers and entries <strong>in your account, on every device</strong>, with demo data. Export a backup first if you want to keep them.'
-        : 'This replaces all your current trackers and entries with demo data. Export a backup first if you want to keep them.', ok: 'Replace with demo', danger: true });
+    const has = S.state.trackers.length > 0;
+    if (has || signedIn()) {
+      const ok = await confirmDialog({ title: 'Load sample data?', message: has
+        ? (signedIn()
+          ? 'This replaces all trackers and entries <strong>in your account, on every device</strong>, with sample data. Export a backup first if you want to keep them.'
+          : 'This replaces all your current trackers and entries with sample data. Export a backup first if you want to keep them.')
+        : 'Sample data will be added to <strong>your account and every signed-in device</strong>. You can remove it any time with Settings → Erase.',
+      ok: has ? 'Replace with sample data' : 'Load sample data', danger: has });
       if (!ok) return;
     }
     S.loadDemo();
     selected = d.todayKey();
-    toast('✨ Sample data loaded — explore Insights!');
+    toast('✨ Sample data loaded. Have a look at Insights!');
   }
 
   /* ======================================================================
@@ -1213,23 +1268,31 @@
   }
 
   /** Asked once when signing in on a device that already has its own data. */
-  function chooseFirstSync({ localTrackers, remoteTrackers }) {
+  function chooseFirstSync({ localTrackers, remoteTrackers, foreign }) {
     return new Promise((resolve) => {
+      const intro = foreign
+        ? `This device has <strong>${localTrackers} tracker${localTrackers === 1 ? '' : 's'}</strong> left by <strong>a different account</strong> that signed out. Only merge if that data is yours.`
+        : `Your account has <strong>${remoteTrackers} tracker${remoteTrackers === 1 ? '' : 's'}</strong> in the cloud, and this device already has <strong>${localTrackers}</strong> of its own.`;
       modal.innerHTML = `
         <div class="modal__head"><h2 id="modalTitle">Combine your data?</h2></div>
         <div class="modal__body"><div class="form">
-          <p class="muted">Your account has <strong>${remoteTrackers} tracker${remoteTrackers === 1 ? '' : 's'}</strong> in the cloud, and this device already has <strong>${localTrackers}</strong> of its own.</p>
+          <p class="muted">${intro}</p>
           <div class="choice-list">
-            <button class="choice" data-choice="merge"><strong>Merge both</strong><span>Keep everything from this device and your account. Trackers created separately on each may appear twice.</span></button>
             <button class="choice" data-choice="replace"><strong>Use my account’s data</strong><span>Replace what’s on this device with your account. This device’s current data will be removed.</span></button>
+            <button class="choice" data-choice="merge"><strong>Merge both</strong><span>Keep everything from this device and add it to your account. Trackers created separately on each may appear twice.</span></button>
           </div>
         </div></div>`;
-      const done = (v) => { modal.removeEventListener('cancel', onCancel); closeModal(); resolve(v); };
+      let settled = false;
+      const done = (v) => { settled = true; modal.removeEventListener('cancel', onCancel); modal.removeEventListener('close', onClose); closeModal(); resolve(v); };
       const onCancel = (e) => { e.preventDefault(); };   // a choice is required
+      const onClick = (e) => { const c = e.target.closest('[data-choice]'); if (c) done(c.dataset.choice); };
+      // If the browser force-closes the dialog without a choice, bring it back so sign-in never stalls.
+      const onClose = () => { if (!settled) setTimeout(() => { if (!settled && !modal.open && $('[data-choice]', modal)) { modal.onclick = onClick; openModal(); } }, 0); };
       modal.addEventListener('cancel', onCancel);
-      modal.onclick = (e) => { const c = e.target.closest('[data-choice]'); if (c) done(c.dataset.choice); };
+      modal.addEventListener('close', onClose);
+      modal.onclick = onClick;
       openModal();
-      $('[data-choice="merge"]', modal).focus();
+      $(`[data-choice="${foreign ? 'replace' : 'merge'}"]`, modal).focus();
     });
   }
 
@@ -1345,11 +1408,12 @@
       const id = el.closest('.tcard').dataset.id;
       const status = $('[data-status]', el.closest('.tcard'));
       status.textContent = 'Saving…';
+      const day = selected;   // save to the day being edited, even if the user switches days within the debounce
       clearTimeout(noteTimers.get(id));
       noteTimers.set(id, setTimeout(() => {
         const t = S.tracker(id);
-        if (t && t.createdAt && selected < t.createdAt) S.updateTracker(id, { createdAt: selected });
-        S.set(selected, id, el.value.trim() ? el.value : null);
+        if (t && t.createdAt && day < t.createdAt) S.updateTracker(id, { createdAt: day });
+        S.set(day, id, el.value.trim() ? el.value : null);
         status.textContent = 'Saved ✓';
         el.closest('.tcard').classList.toggle('is-done', !!el.value.trim());
       }, 400));

@@ -10,9 +10,10 @@ Use it on a single device with no account at all, or **sign in to sync across al
 - **Fully customizable:** name, emoji icon, color, goal, unit, step size, and schedule (e.g. weekdays only; rest days never break streaks)
 - **Today dashboard:** progress ring, week strip, quick +/- controls, streaks, last-7-days dots, confetti when you finish everything
 - **Insights:** completion rate vs. the previous period, perfect days, streaks, completion by tracker, a GitHub-style year heatmap, trend charts, day-of-week patterns, and a data-table view (7D / 30D / 90D / 1Y)
-- **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for quotes, celebrations and haptics
+- **Smart insights:** a daily message on Today, a written summary on Insights and a write-up for each tracker, all generated on-device from your own data (nothing is sent anywhere) and revealed with a typing effect
+- **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for the daily insight, celebrations and haptics
 - **Accounts & live sync (optional):** email/password (or Google) sign-in through Supabase. Changes on one device show up on your others in real time. It keeps working offline and catches up when you reconnect.
-- **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, sample data, erase
+- **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, optional sample data (in Settings), erase
 - **16 one-tap templates**, drag-and-drop reordering (mouse, touch or arrow keys), archive, delete with undo
 - **Keyboard shortcuts:** `1-4` switch pages, `←/→` change day, `T` today, `N` new tracker, `D` dark mode, `?` help
 
@@ -53,10 +54,10 @@ You only do this once (about 10 minutes). Every device then just signs in.
 - **Local-first.** Every tap saves instantly on the device; sync happens in the background. With no connection the status shows **Offline**, and your changes upload automatically when you're back online.
 - **Live.** Devices that are open receive changes from your other devices in real time.
 - **Conflicts are per item.** Each tracker and each day's entry syncs on its own, so editing Monday on your phone never overwrites Tuesday on your laptop. If the *same* item is edited on two devices while offline, the last one to sync wins.
-- **Synced:** trackers, entries, and your name, accent color, week start, quotes and celebrations. **Per-device:** theme (light/dark), density and haptics.
+- **Synced:** trackers, entries, and your name, accent color, week start, daily-insight and celebration settings. **Per-device:** theme (light/dark), density and haptics.
 - **First sign-in on a device that already has data:** Lifelogs asks whether to **merge** both or **use the account's data**.
 - **Signing out** removes the data from that device by default (good for shared devices); it stays safe in your account. Unsynced changes are flagged before you sign out.
-- **Erase all data** and **Load demo** affect the account on every device while you're signed in, and Lifelogs warns you before doing either.
+- **Erase all data** and **Load sample data** affect the account on every device while you're signed in, and Lifelogs warns you before doing either.
 - Free Supabase projects may be paused after a long period of inactivity; you can restore yours from the dashboard.
 
 ## Use it on your phone

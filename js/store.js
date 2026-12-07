@@ -74,7 +74,6 @@
     };
   }
 
-  let state = load();
   const listeners = new Set();
   let saveTimer = null;
 
@@ -84,19 +83,108 @@
       if (!raw) return defaults();
       return migrate(JSON.parse(raw));
     } catch (e) {
-      console.warn('Lifelogs: could not read saved data, starting fresh.', e);
+      // Never let the fresh state overwrite unreadable data: keep a copy to recover from.
+      try { const raw = localStorage.getItem(KEY); if (raw) localStorage.setItem(KEY + '.unreadable', raw); } catch (_) {}
+      console.warn('Lifelogs: could not read saved data, starting fresh (a copy was kept as pulse.v1.unreadable).', e);
       return defaults();
     }
   }
+  /* ---------------- Validation ----------------
+     Everything that enters state (saved data, imported files, other tabs, cloud sync)
+     passes through these, so a malformed or hostile file can never brick the app. */
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const isDayKey = (k) => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k) &&
+    k >= '1970-01-01' && k <= '2999-12-31' && toKey(fromKey(k)) === k;
+  const cleanStr = (v, max) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '').slice(0, max);
+  const cleanPos = (v, dflt) => { const n = Number(v); return v !== '' && v !== null && typeof v !== 'boolean' && Number.isFinite(n) && n > 0 && n <= 1e9 ? n : dflt; };
+  const cleanId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) && v !== '__proto__' ? v : '');
+  /** Coerce a stored value to what its tracker type expects (undefined = drop it). */
+  function coerceValue(t, v) {
+    v = cleanValue(v);
+    if (v === undefined || !t) return v;
+    switch (t.type) {
+      case 'check': return v ? true : undefined;
+      case 'note': return typeof v === 'string' ? v : undefined;
+      case 'rating': { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 5 ? n : undefined; }
+      default: { const n = typeof v === 'boolean' || v === '' ? NaN : Number(v); return Number.isFinite(n) ? n : undefined; }
+    }
+  }
+
+  function cleanTracker(t) {
+    if (!isObj(t)) return null;
+    const id = cleanId(t.id);
+    if (!id) return null;
+    const out = {
+      id,
+      name: cleanStr(t.name, 80).trim() || 'Untitled',
+      icon: cleanStr(t.icon, 16) || '✨',
+      color: Number.isInteger(Number(t.color)) && t.color >= 0 && t.color <= 7 ? Number(t.color) : 0,
+      type: typeof t.type === 'string' && own(TYPES, t.type) ? t.type : 'check',
+      target: cleanPos(t.target, 1),
+      unit: cleanStr(t.unit, 24),
+      step: cleanPos(t.step, 1),
+      days: Array.isArray(t.days) ? [...new Set(t.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : [],
+      archived: t.archived === true,
+    };
+    if (isDayKey(t.createdAt)) out.createdAt = t.createdAt;
+    return out;
+  }
+  function cleanValue(v) {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) <= 1e12 ? v : undefined;
+    if (typeof v === 'string') return v.slice(0, 20000);
+    return undefined;
+  }
+  function cleanSettings(s, base) {
+    const out = Object.assign({}, base);
+    if (!isObj(s)) return out;
+    if (own(s, 'name')) out.name = cleanStr(s.name, 60);
+    if (['auto', 'light', 'dark'].includes(s.theme)) out.theme = s.theme;
+    if (Number.isInteger(s.accent) && s.accent >= 0 && s.accent <= 7) out.accent = s.accent;
+    if (['comfortable', 'compact'].includes(s.density)) out.density = s.density;
+    if (s.weekStart === 0 || s.weekStart === 1) out.weekStart = s.weekStart;
+    for (const k of ['quotes', 'celebrate', 'haptics']) if (typeof s[k] === 'boolean') out[k] = s[k];
+    return out;
+  }
+  function cleanEntries(e) {
+    const out = {};
+    if (!isObj(e)) return out;
+    for (const day of Object.keys(e)) {
+      if (!isDayKey(day) || !isObj(e[day])) continue;
+      const row = {};
+      for (const id of Object.keys(e[day])) {
+        const v = cleanValue(e[day][id]);
+        if (cleanId(id) && v !== undefined) row[id] = v;
+      }
+      if (Object.keys(row).length) out[day] = row;
+    }
+    return out;
+  }
   function migrate(s) {
-    const d = defaults();
+    if (!isObj(s)) s = {};
+    const seen = new Set();
+    const trackers = (Array.isArray(s.trackers) ? s.trackers : []).map(cleanTracker)
+      .filter((t) => t && !seen.has(t.id) && seen.add(t.id));
+    const entries = cleanEntries(s.entries);
+    const byId = new Map(trackers.map((t) => [t.id, t]));
+    for (const day of Object.keys(entries)) {
+      for (const id of Object.keys(entries[day])) {
+        const v = coerceValue(byId.get(id), entries[day][id]);
+        if (v === undefined) delete entries[day][id]; else entries[day][id] = v;
+      }
+      if (!Object.keys(entries[day]).length) delete entries[day];
+    }
     return {
       version: VERSION,
-      settings: Object.assign(d.settings, s.settings || {}),
-      trackers: Array.isArray(s.trackers) ? s.trackers : [],
-      entries: s.entries && typeof s.entries === 'object' ? s.entries : {},
+      settings: cleanSettings(s.settings, defaults().settings),
+      trackers,
+      entries,
     };
   }
+  // Load only after the validators above exist (they're consts, so order matters).
+  let state = load();
+
   function persist() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -110,11 +198,16 @@
   /* ---------------- Public API ---------------- */
   const Store = {
     TYPES, dates, isDone, score, isScheduled, uid,
+    clean: { tracker: cleanTracker, value: cleanValue, coerce: coerceValue, settings: cleanSettings, isDayKey, id: cleanId },
 
     get state() { return state; },
     get settings() { return state.settings; },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    flush() { clearTimeout(saveTimer); localStorage.setItem(KEY, JSON.stringify(state)); },
+    flush() {
+      clearTimeout(saveTimer);
+      try { localStorage.setItem(KEY, JSON.stringify(state)); }
+      catch (e) { emit('error', 'Storage is full or unavailable — export a backup.'); }
+    },
     /** Persist + notify after direct state mutation (used by cloud sync). */
     touch(type = 'change') { commit(type); },
 
@@ -183,7 +276,12 @@
     exportCSV() {
       const ts = state.trackers;
       const keys = Object.keys(state.entries).sort();
-      const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+      // Text starting with = + - @ (or tab/CR) would run as a formula in Excel/Sheets → prefix with '.
+      const esc = (v) => {
+        let s = v == null ? '' : String(v);
+        if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
       const rows = [['date', ...ts.map((t) => t.name + (t.unit ? ` (${t.unit})` : ''))]];
       for (const k of keys) rows.push([k, ...ts.map((t) => { const v = state.entries[k][t.id]; return v === true ? 1 : v; })]);
       return rows.map((r) => r.map(esc).join(',')).join('\n');
@@ -206,7 +304,8 @@
         if (isDone(t, this.get(k, t.id))) current++; else break;
       }
       let best = 0, run = 0;
-      for (let d = start; d <= until; d = addDays(d, 1)) {
+      const floor = addDays(until, -3660);            // cap work at ~10 years however old the data claims to be
+      for (let d = start > floor ? start : floor; d <= until; d = addDays(d, 1)) {
         if (!isScheduled(t, d)) continue;
         if (isDone(t, this.get(d, t.id))) { run++; if (run > best) best = run; }
         else if (d !== until) run = 0;

@@ -1,15 +1,17 @@
 /* Lifelogs service worker — offline-first app shell.
    Bump VERSION whenever you change any app file so clients pick up the update. */
-const VERSION = 'lifelogs-v1.2.3';
+const VERSION = 'lifelogs-v1.4.0';
 const SHELL = [
   './',
   './index.html',
   './css/styles.css',
+  './js/prepaint.js',
   './js/config.js',
   './js/vendor/supabase.js',
   './js/store.js',
   './js/sync.js',
   './js/charts.js',
+  './js/insights.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg',
@@ -37,14 +39,19 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   // Always revalidate with the server (cheap 304 when unchanged) so updates are never hidden
   // behind the browser's HTTP cache. Navigations can't take a RequestInit, so refetch by URL.
-  const fresh = req.mode === 'navigate'
+  const nav = req.mode === 'navigate';
+  const url = new URL(req.url);
+  const fresh = nav
     ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
     : fetch(req, { cache: 'no-cache' });
+  // Pages are cached by path only, so one-time sign-in codes (?code=…) never land in the cache.
+  const key = nav ? url.origin + url.pathname : req;
   e.respondWith(
     fresh
       .then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
-        return res;
+        if (res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(key, copy)); }
+        // A navigation may not be answered with a redirected response; re-wrap it.
+        return nav && res.redirected ? new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers }) : res;
       })
       .catch(async () => {
         const cache = await caches.open(VERSION);

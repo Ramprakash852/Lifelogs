@@ -207,6 +207,7 @@ svg { display: block; }
 .page-head__actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- Buttons ---------- */
+a.btn { text-decoration: none; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-height: 40px; padding: 0 16px;
@@ -652,6 +653,46 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 
 /* ---------- Utilities ---------- */
 .muted { color: var(--text-2); }
+/* ---------- Smart text (written from the user's data, typed in) ---------- */
+.ai-note { margin-top: 12px; max-width: 60ch; }
+.ai-note__text { margin-top: 6px; color: var(--text); font-size: 15.5px; line-height: 1.55; min-height: 1.55em; }
+.ai-note--card { max-width: none; margin-top: 0; padding: 16px 18px; }
+.ai-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  background: linear-gradient(90deg, var(--accent), var(--c4), var(--accent));
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.ai-badge svg { width: 15px; height: 15px; fill: var(--accent); stroke: none; flex: none; }
+.is-thinking .ai-badge { animation: ai-shimmer 1.4s linear infinite; }
+.is-thinking .ai-badge svg { animation: ai-pulse 1s ease-in-out infinite; }
+@keyframes ai-shimmer { to { background-position: -200% 0; } }
+@keyframes ai-pulse { 50% { transform: scale(.8) rotate(20deg); opacity: .6; } }
+.ai-typed.is-typing::after {
+  content: ''; display: inline-block; width: 2px; height: 1.05em; margin-left: 2px;
+  vertical-align: -.15em; background: var(--accent); border-radius: 1px;
+  animation: ai-caret .9s steps(1) infinite;
+}
+@keyframes ai-caret { 50% { opacity: 0; } }
+.ai-card {
+  position: relative; overflow: hidden;
+  background:
+    radial-gradient(80% 140% at 100% 0%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 60%),
+    var(--surface);
+}
+.ai-card__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.ai-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+.ai-list li { position: relative; padding-left: 20px; line-height: 1.55; min-height: 1.55em; }
+.ai-list li::before {
+  content: ''; position: absolute; left: 4px; top: .62em; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); opacity: .7;
+}
+@media (max-width: 560px) {
+  .hero .ai-note { padding-right: 0; margin-top: 20px; }
+  .ai-note__text { font-size: 15px; }
+}
+
 .mt { margin-top: var(--gap); }
 .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); border-bottom-width: 2px; padding: 1px 6px; border-radius: 6px; }
 .shortcut-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; font-size: 14px; }

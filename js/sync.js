@@ -18,6 +18,7 @@
   'use strict';
 
   const S = window.PulseStore;
+  const C = S.clean;
   const cfg = window.PULSE_CONFIG || {};
   const TABLE = 'pulse_items';
   const META_KEY = 'pulse.sync.v1';
@@ -36,16 +37,21 @@
   let status = !configured ? 'disabled' : !available ? 'unavailable' : 'signed-out';
   let lastError = null;
   let running = false, rerun = false, timer = null, pollTimer = null;
+  let firstSyncing = false;             // the "combine your data?" step is in progress
+  let gen = 0;                          // bumps on every sign-in/out; stale async work checks it and bails
   let handlingUser = Promise.resolve();
   const listeners = new Set();
 
   /* ---------------- persistence of sync metadata ---------------- */
   function loadMeta() {
-    try { return Object.assign({ userId: null, cursor: null, snap: {}, lastSyncedAt: null }, JSON.parse(localStorage.getItem(META_KEY) || '{}')); }
-    catch (_) { return { userId: null, cursor: null, snap: {}, lastSyncedAt: null }; }
+    // userId = account this device is synced with. ownerId = account the local data came from
+    // (kept after a "keep my data" sign-out so it's never silently merged into someone else's account).
+    const base = { userId: null, ownerId: null, cursor: null, snap: {}, lastSyncedAt: null };
+    try { const m = Object.assign(base, JSON.parse(localStorage.getItem(META_KEY) || '{}')); if (!m.snap || typeof m.snap !== 'object') m.snap = {}; return m; }
+    catch (_) { return base; }
   }
   function saveMeta() { try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (_) {} }
-  function resetMeta(userId = null) { meta = { userId, cursor: null, snap: {}, lastSyncedAt: null }; saveMeta(); }
+  function resetMeta(userId = null, ownerId = userId) { meta = { userId, ownerId, cursor: null, snap: {}, lastSyncedAt: null }; saveMeta(); }
 
   /* ---------------- helpers ---------------- */
   // Canonical JSON (sorted keys) — Postgres jsonb reorders keys, so compare canonically.
@@ -114,26 +120,30 @@
       }
 
       if (r.kind === 'entry') {
-        const bar = r.key.indexOf('|');
-        const day = r.key.slice(0, bar), tid = r.key.slice(bar + 1);
-        if (r.deleted || !r.data) {
+        const bar = String(r.key).indexOf('|');
+        const day = String(r.key).slice(0, bar), tid = String(r.key).slice(bar + 1);
+        if (bar < 0 || !C.isDayKey(day) || !C.id(tid)) continue;   // malformed row: ignore
+        const v = r.deleted || !r.data ? undefined : C.coerce(st.trackers.find((t) => t.id === tid), r.data.v);
+        if (v === undefined) {
           if (st.entries[day]) { delete st.entries[day][tid]; if (!Object.keys(st.entries[day]).length) delete st.entries[day]; }
         } else {
-          (st.entries[day] ||= {})[tid] = r.data.v;
+          (st.entries[day] ||= {})[tid] = v;
         }
       } else if (r.kind === 'tracker') {
+        if (!C.id(r.key)) continue;
         const idx = st.trackers.findIndex((t) => t.id === r.key);
-        if (r.deleted || !r.data) {
+        const t = r.deleted || !r.data ? null : C.tracker(Object.assign({}, r.data, { id: r.key }));
+        if (!t) {
           if (idx >= 0) st.trackers.splice(idx, 1);
         } else {
-          const t = Object.assign({}, r.data);
-          orderOf[t.id] = Number(t.order);
-          delete t.order;
+          orderOf[t.id] = Number(r.data.order);
           if (idx >= 0) st.trackers[idx] = t; else st.trackers.push(t);
         }
         trackersTouched = true;
       } else if (r.kind === 'settings' && !r.deleted && r.data) {
-        Object.assign(st.settings, pick(r.data, SYNCED_SETTINGS));
+        Object.assign(st.settings, pick(C.settings(r.data, st.settings), SYNCED_SETTINGS));
+      } else {
+        continue;                                          // unknown kind: ignore
       }
       if (remoteC === undefined) delete meta.snap[id]; else meta.snap[id] = remoteC;
       changed = true;
@@ -149,7 +159,10 @@
   }
 
   /* ---------------- network ---------------- */
-  async function fetchSince(cursor) {
+  class Stale extends Error {}
+  const check = (g) => { if (g !== gen || !user) throw new Stale('account changed'); };
+
+  async function fetchSince(cursor, g) {
     const rows = [];
     for (let from = 0; ; from += PAGE) {
       let q = client.from(TABLE)
@@ -161,6 +174,7 @@
         .range(from, from + PAGE - 1);
       if (cursor) q = q.gt('updated_at', new Date(Date.parse(cursor) - OVERLAP_MS).toISOString());
       const { data, error } = await q;
+      check(g);
       if (error) throw error;
       rows.push(...data);
       if (data.length < PAGE) break;
@@ -175,12 +189,13 @@
     saveMeta();
   }
 
-  async function push() {
+  async function push(g) {
     const changes = pendingChanges();
     for (let i = 0; i < changes.length; i += BATCH) {
       const batch = changes.slice(i, i + BATCH);
       const rows = batch.map((c) => ({ user_id: user.id, kind: c.kind, key: c.key, data: c.data, deleted: c.deleted }));
       const { error } = await client.from(TABLE).upsert(rows, { onConflict: 'user_id,kind,key' });
+      check(g);
       if (error) throw error;
       for (const c of batch) { if (c.deleted) delete meta.snap[c.id]; else meta.snap[c.id] = c.c; }
       saveMeta();
@@ -191,25 +206,27 @@
   /** Pull then push. Safe to call any time; concurrent calls coalesce. */
   async function sync() {
     if (!client || !user) return;
-    if (running) { rerun = true; return; }
+    if (running || firstSyncing) { rerun = true; return; }
     if (navigator.onLine === false) { setStatus('offline'); return; }   // 'online' event resumes
     running = true;
+    const g = gen;
     setStatus('syncing');
     // The client retries failed requests internally; if that drags on, tell the user we're waiting.
     const slow = setTimeout(() => { if (running) setStatus('offline'); }, 8000);
     try {
-      const rows = await fetchSince(meta.cursor);
+      const rows = await fetchSince(meta.cursor, g);
       applyRemote(rows);
       advanceCursor(rows);
-      await push();
+      await push(g);
       meta.lastSyncedAt = new Date().toISOString(); saveMeta();
       setStatus('synced');
     } catch (err) {
+      if (err instanceof Stale) return;              // signed out / switched account mid-sync: drop results
       setStatus(navigator.onLine === false ? 'offline' : 'error', navigator.onLine === false ? null : err);
     } finally {
       clearTimeout(slow);
       running = false;
-      if (rerun) { rerun = false; schedule(250); }
+      if (rerun && g === gen) { rerun = false; schedule(250); }
     }
   }
   function schedule(ms = 900) {
@@ -218,22 +235,28 @@
   }
 
   /** First time this account is used on this device: decide how to combine data. */
-  async function firstSync() {
+  async function firstSync(g) {
     setStatus('syncing');
-    resetMeta(user.id);
-    const rows = await fetchSince(null);
+    // Local data that came from a different account (kept after its sign-out) is never merged silently.
+    const foreign = !!(meta.ownerId && meta.ownerId !== user.id);
+    // userId stays unset until this finishes, so an interrupted first sync asks again next time.
+    resetMeta(null, meta.ownerId);
+    const rows = await fetchSince(null, g);
     const remoteHasData = rows.some((r) => !r.deleted && r.kind !== 'settings');
     const st = S.state;
     const localHasData = st.trackers.length > 0 || Object.keys(st.entries).length > 0;
 
     let mode = 'merge';
-    if (localHasData && remoteHasData && api.onFirstSyncConflict) {
+    if (localHasData && (remoteHasData || foreign) && api.onFirstSyncConflict) {
       mode = await api.onFirstSyncConflict({
         localTrackers: st.trackers.length,
         remoteTrackers: rows.filter((r) => r.kind === 'tracker' && !r.deleted).length,
+        foreign,
       });
+      check(g);
     }
     if (mode === 'replace' || !localHasData) {
+      if (mode === 'replace' && foreign) st.settings.name = '';
       st.trackers.length = 0;
       for (const k of Object.keys(st.entries)) delete st.entries[k];
       applyRemote(rows, { force: true });
@@ -244,7 +267,8 @@
       applyRemote(rows.filter((r) => r.kind !== 'settings'));
     }
     advanceCursor(rows);
-    await push();
+    await push(g);
+    meta.userId = user.id; meta.ownerId = user.id;
     meta.lastSyncedAt = new Date().toISOString(); saveMeta();
     setStatus('synced');
   }
@@ -256,7 +280,7 @@
         .channel('pulse-' + user.id)
         .on('postgres_changes', { event: '*', schema: 'public', table: TABLE, filter: `user_id=eq.${user.id}` }, (payload) => {
           const row = payload && payload.new;
-          if (row && row.kind) applyRemote([row]);
+          if (row && row.kind && user && !firstSyncing) applyRemote([row]);
         })
         .subscribe((s) => { if (s === 'SUBSCRIBED') schedule(0); });
     } catch (err) { console.warn('Lifelogs realtime unavailable', err); }
@@ -271,6 +295,7 @@
 
   async function handleUser(u) {
     if (u && user && u.id === user.id) return;          // same session refreshed
+    gen++;
     if (!u) {
       if (user) unsubscribe();
       user = null;
@@ -278,19 +303,27 @@
       return;
     }
     user = u;
+    const g = gen;
     try {
       if (meta.userId && meta.userId !== u.id) {
-        // A different account was last synced on this device — don't mix their data.
+        // A different account was last synced on this device (and never signed out) — don't mix their data.
         S.state.trackers.length = 0;
         for (const k of Object.keys(S.state.entries)) delete S.state.entries[k];
+        S.state.settings.name = '';
         S.touch('remote');
-        resetMeta(u.id);
+        resetMeta(null, null);
       }
-      if (meta.userId !== u.id) await firstSync(); else await sync();
+      if (meta.userId !== u.id) {
+        firstSyncing = true;
+        try { await firstSync(g); } finally { firstSyncing = false; }
+      } else await sync();
     } catch (err) {
+      if (err instanceof Stale) return;
       setStatus(navigator.onLine === false ? 'offline' : 'error', err);
     }
+    if (g !== gen) return;
     subscribe();
+    if (rerun) { rerun = false; schedule(250); }
   }
 
   const appUrl = () => location.origin + location.pathname;
@@ -345,11 +378,12 @@
     /** Sign out of this device. Optionally remove the local copy of the data. */
     async signOut({ wipe = true } = {}) {
       unsubscribe();
+      clearTimeout(timer);
       const u = user;
-      user = null;                       // stop syncing before touching local data
+      user = null; gen++;                // stop syncing (in-flight work sees the new gen and drops its results)
       try { await client.auth.signOut({ scope: 'local' }); } catch (_) {}
-      if (wipe) { resetMeta(null); S.clearAll(); }
-      else if (u) { meta.userId = null; saveMeta(); }
+      if (wipe) { resetMeta(null, null); S.clearAll(); S.setSetting('name', ''); }
+      else if (u) { meta.userId = null; meta.ownerId = u.id; saveMeta(); }
       setStatus('signed-out');
     },
     syncNow() { return sync(); },
@@ -361,10 +395,14 @@
         auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' },
       });
       client.auth.onAuthStateChange((event, session) => {
-        if (event === 'PASSWORD_RECOVERY' && api.onRecovery) setTimeout(() => api.onRecovery(), 0);
+        const recovery = event === 'PASSWORD_RECOVERY' && api.onRecovery;
         const u = session ? session.user : null;
-        // Defer heavy work outside the auth callback; serialize user changes.
-        setTimeout(() => { handlingUser = handlingUser.then(() => handleUser(u)); }, 0);
+        // Defer heavy work outside the auth callback; serialize user changes. The new-password
+        // dialog opens only after sign-in handling, so the first-sync dialog can't replace it.
+        setTimeout(() => {
+          handlingUser = handlingUser.then(() => handleUser(u)).catch(() => {})
+            .then(() => { if (recovery) api.onRecovery(); });
+        }, 0);
       });
       // Local edits → push shortly after (debounced).
       S.subscribe((type) => { if (user && type !== 'remote') schedule(); });
