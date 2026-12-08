@@ -13,6 +13,7 @@ Use it on a single device with no account at all, or **sign in to sync across al
 - **Smart insights:** a daily message on Today, a written summary on Insights and a write-up for each tracker, all generated on-device from your own data (nothing is sent anywhere) and revealed with a typing effect
 - **Built-in timer:** start a timer on any duration tracker; it keeps counting if you close the app and logs the minutes when you stop
 - **To-do list:** quick one-off tasks on the Today screen, each with its own optional reminder. Ticked tasks clear away the next day
+- **Auto-update from LeetCode / Codeforces:** link a habit or counter tracker to your public profile and each day you get an accepted solve is filled in for you, including up to a year of history. Signed in, it updates in the background about once an hour (see *Set up auto-update*)
 - **Reminders:** an optional daily nudge at your chosen time (only when something is still left to log), plus per-task reminders. With an account they arrive even when Lifelogs is closed (see *Set up reminders*); without one, Lifelogs reminds you while it's open
 - **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for the daily insight, celebrations and haptics
 - **Accounts & live sync (optional):** email/password (or Google) sign-in through Supabase. Changes on one device show up on your others in real time. It keeps working offline and catches up when you reconnect.
@@ -88,6 +89,9 @@ js/sync.js            Accounts + sync engine (local-first, per-item merge, realt
 js/charts.js          Dependency-free SVG charts (heatmap, columns, line, sparkline, ring)
 js/app.js             Views, interactions, editor, settings, PWA wiring
 supabase/schema.sql   Database table, security policies and realtime setup (run once)
+supabase/reminders.sql  Reminders + to-do tables and the every-minute job
+supabase/activity.sql   Auto-update state table and the every-15-minutes job
+supabase/functions/   Edge Functions: send-reminders, activity-sync
 sw.js                 Service worker (network-first, works offline)
 manifest.webmanifest  Install metadata, icons, app shortcuts
 icons/                App icons (SVG + PNG + maskable + Apple touch)
@@ -108,4 +112,20 @@ Reminders are sent by a small Supabase Edge Function that runs every minute. One
 4. **Database.** Open `supabase/reminders.sql`, replace `PASTE_REMINDER_CRON_SECRET_HERE` with your `REMINDER_CRON_SECRET`, and run it in the SQL Editor.
    Already set up before the to-do list existed? Re-run the file unchanged (the saved secret is kept) and redeploy the function. Until then, tasks stay on each device and don't sync.
 5. **Try it.** Add a task on Today, tap its 🔔 and choose a time a few minutes ahead. The reminder arrives within a minute of that time, even with Lifelogs closed. On iPhone, add Lifelogs to the Home Screen first.
+
+## Set up auto-update from LeetCode / Codeforces (optional)
+
+A second Edge Function reads public profile activity and fills in linked trackers. Set up reminders first (this reuses its saved scheduler secret), then:
+
+1. **Function.** Supabase → Edge Functions → Deploy a new function → Via editor. Name it `activity-sync`, paste `supabase/functions/activity-sync/index.ts`, deploy, and turn **off** "Verify JWT".
+   With the CLI instead: `supabase functions deploy activity-sync --no-verify-jwt`.
+2. **Database.** Run `supabase/activity.sql` in the SQL Editor as-is (nothing to paste).
+3. **Try it.** Edit a Habit or Counter tracker → *Update automatically* → choose LeetCode or Codeforces and enter your username (or paste your profile link) → Save.
+
+How it behaves:
+- A day counts when it has at least one **accepted** solve. Habits get ticked; counters get the number of problems solved that day (never lowered).
+- It only adds. A day you un-tick stays un-ticked unless you solve something new that day.
+- Signed in: checked about once an hour in the background (and right away when Lifelogs opens). Signed out: checked when Lifelogs opens.
+- LeetCode has no official API; Lifelogs reads the same public data its profile page shows, so it could break if LeetCode changes it. LeetCode shows exact times only for your last 20 accepted solves; older history comes from its activity calendar (UTC days, counts any submission). Codeforces uses its official API.
+- Cost: about 2,900 function runs a month, well inside the free plan.
 

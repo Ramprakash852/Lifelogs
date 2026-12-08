@@ -42,7 +42,7 @@
 
   <article>
     <h1>Privacy Policy</h1>
-    <p class="muted">Last updated: 7 December 2026</p>
+    <p class="muted">Last updated: 8 December 2026</p>
 
     <p>Lifelogs is a personal tracker for habits, health, mood and anything else you choose to log. This page explains what data the app handles and what happens to it. The short version: <strong>your data is yours. We don’t sell it, share it, show ads, or use analytics or tracking.</strong></p>
 
@@ -61,6 +61,9 @@
     <h2>Reminders</h2>
     <p>If you turn on reminders while signed in, we store this device’s push subscription (an address issued by your browser’s push service, such as Google or Apple), the daily reminder time you chose and your time zone. For the daily reminder, our server checks your synced trackers at that time and, only if something is still left to log, sends a short notification through that push service. For a to-do task with a reminder, the server sends the task’s title at the time you set, and keeps a short record that it was sent (deleted after a week) so it isn’t sent twice. Notification text is encrypted so the push service can’t read it. Signing out deletes this device’s push subscription. To-do tasks are stored like the rest of your data and synced to your account when you’re signed in. Ticked tasks are deleted the day after you tick them.</p>
     <p>The built-in timer runs entirely on your device; only the minutes you log are saved.</p>
+
+    <h2>Trackers linked to LeetCode or Codeforces</h2>
+    <p>If you link a tracker to a coding profile, the username you enter is saved with that tracker. Our server uses it to read that profile’s <em>public</em> activity from LeetCode or Codeforces (never a password; Lifelogs can’t see private data) and fills in the days you solved problems. Signed in, this happens about once an hour, and the server keeps a small record of when it last checked each linked tracker. Signed out, it happens only while Lifelogs is open, and the results are stored on your device. Remove the link (or the tracker) to stop it.</p>
 
     <h2>Where your data is stored</h2>
     <p>Account and sync data is stored with <a href="https://supabase.com/privacy" rel="noopener">Supabase</a>, our database and authentication provider. Each row is protected by row-level security, so only your signed-in account can read or change your data. The app itself is hosted on <a href="https://vercel.com/legal/privacy-policy" rel="noopener">Vercel</a>, which may keep standard server logs (such as IP address and browser type) to deliver and secure the website.</p>

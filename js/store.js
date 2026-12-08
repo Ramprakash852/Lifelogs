@@ -129,7 +129,16 @@
       archived: t.archived === true,
     };
     if (isDayKey(t.createdAt)) out.createdAt = t.createdAt;
+    const link = cleanLink(t.link, out.type);
+    if (link) out.link = link;
     return out;
+  }
+  /** Auto-update from a public coding profile: { src, user, tz }. Habit and counter trackers only. */
+  const LINK_SOURCES = ['leetcode', 'codeforces'];
+  function cleanLink(l, type) {
+    if (!isObj(l) || !LINK_SOURCES.includes(l.src) || !['check', 'count'].includes(type)) return null;
+    if (typeof l.user !== 'string' || !/^[A-Za-z0-9_.-]{1,40}$/.test(l.user)) return null;
+    return { src: l.src, user: l.user, tz: cleanStr(l.tz, 64) || 'UTC' };
   }
   /** ISO timestamp (UTC) or null. Always re-serialised so string comparison works on the server. */
   function cleanInstant(v) {
@@ -221,7 +230,8 @@
   /* ---------------- Public API ---------------- */
   const Store = {
     TYPES, dates, isDone, score, isScheduled, uid,
-    clean: { tracker: cleanTracker, value: cleanValue, coerce: coerceValue, settings: cleanSettings, isDayKey, id: cleanId, task: cleanTask },
+    clean: { tracker: cleanTracker, value: cleanValue, coerce: coerceValue, settings: cleanSettings, isDayKey, id: cleanId, task: cleanTask, link: cleanLink },
+    LINK_SOURCES,
 
     get state() { return state; },
     get settings() { return state.settings; },
@@ -248,13 +258,35 @@
         target: 1, unit: '', step: 1, days: [], archived: false,
         createdAt: todayKey(),
       }, data);
+      const link = cleanLink(t.link, t.type);
+      if (link) t.link = link; else delete t.link;
       state.trackers.push(t);
       commit('trackers');
       return t;
     },
     updateTracker(id, patch) {
       const t = this.tracker(id); if (!t) return;
-      Object.assign(t, patch); commit('trackers');
+      Object.assign(t, patch);
+      const link = cleanLink(t.link, t.type);
+      if (link) t.link = link; else delete t.link;
+      commit('trackers');
+    },
+    /** Fill in days from a linked profile ({ day: { n, last } }). Only days with solves newer than
+        `mark` are touched; habits get ticked, counters raised to the number solved (never lowered).
+        Returns how many days changed. */
+    autoFill(id, days, mark = null) {
+      const t = this.tracker(id); if (!t || !days) return 0;
+      let changed = 0;
+      for (const k of Object.keys(days)) {
+        const e = days[k];
+        if (!isDayKey(k) || !e || (mark != null && !(e.last > mark))) continue;
+        const cur = this.get(k, id), n = Number(e.n) || 1;
+        if (t.type === 'check' ? cur : Number(cur) >= n) continue;
+        (state.entries[k] ||= {})[id] = t.type === 'check' ? true : n;
+        changed++;
+      }
+      if (changed) commit('auto', { id });
+      return changed;
     },
     removeTracker(id) {
       const idx = state.trackers.findIndex((t) => t.id === id);

@@ -340,7 +340,7 @@
           <div class="tcard__icon" aria-hidden="true">${esc(t.icon || '✨')}</div>
           <div class="tcard__title">
             <h3>${name}</h3>
-            <div class="tcard__meta"><span>${esc(goalText(t))}</span>${sched ? '' : '<span class="off-day-tag">Rest day</span>'}</div>
+            <div class="tcard__meta"><span>${esc(goalText(t))}</span>${linkTagHTML(t)}${sched ? '' : '<span class="off-day-tag">Rest day</span>'}</div>
           </div>
           ${headExtra}
         </div>
@@ -679,7 +679,7 @@
         <div class="trow__icon" aria-hidden="true">${esc(t.icon)}</div>
         <div class="trow__main">
           <h3>${esc(t.name)} <span class="badge">${esc(S.TYPES[t.type].label)}</span></h3>
-          <p>${esc(goalText(t))} · ${esc(scheduleText(t))}</p>
+          <p>${esc(goalText(t))} · ${esc(scheduleText(t))}${t.link && LINKS[t.link.src] ? ` · ${linkTagHTML(t)}` : ''}</p>
         </div>
         <div class="trow__actions">
           <button class="btn btn--ghost btn--icon btn--sm" data-action="edit" aria-label="Edit ${esc(t.name)}" title="Edit">${icon('edit')}</button>
@@ -789,6 +789,18 @@
                 <input class="input" id="fStep" type="number" min="0.01" step="any" inputmode="decimal" value="${draft.step || 1}">
               </div>
             </div>
+            ${linksAvailable() ? `
+            <div class="field" data-show="check count">
+              <label for="fLinkSrc">Update automatically</label>
+              <div class="row row--wrap">
+                <select class="input" id="fLinkSrc">
+                  <option value="">Off — I’ll log it myself</option>
+                  ${Object.entries(LINKS).map(([k, v]) => `<option value="${k}"${draft.link && draft.link.src === k ? ' selected' : ''}>From ${v.label}</option>`).join('')}
+                </select>
+                <input class="input" id="fLinkUser" maxlength="120" placeholder="Your username" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(draft.link ? draft.link.user : '')}">
+              </div>
+              <span class="hint" id="fLinkHint" aria-live="polite"></span>
+            </div>` : ''}
             <div class="field"><span class="label">Color</span>
               <div class="swatches" role="group" aria-label="Color">${COLOR_NAMES.map((n, i) => `<button type="button" class="swatch" data-color="${i}" aria-pressed="${draft.color === i}" aria-label="${n}" title="${n}" style="background:var(--c${i})"></button>`).join('')}</div>
             </div>
@@ -813,6 +825,19 @@
       </form>`;
 
     const form = $('#editor', modal);
+    const linkUI = () => {
+      const src = $('#fLinkSrc', modal);
+      if (!src) return;
+      const user = $('#fLinkUser', modal), hint = $('#fLinkHint', modal);
+      user.hidden = !src.value;
+      hint.classList.remove('is-error');
+      if (!src.value) { hint.textContent = 'Or let a coding profile fill in your days.'; return; }
+      const L = LINKS[src.value];
+      user.placeholder = `${L.label} username or profile link`;
+      const prev = existing && existing.link;
+      const same = prev && prev.src === src.value && prev.user.toLowerCase() === parseHandle(src.value, user.value).toLowerCase();
+      hint.textContent = `${draft.type === 'count' ? `Counts the problems you solve each day on ${L.label}` : `Ticks each day you solve a problem on ${L.label}`} (accepted only). Your profile must be public.${same ? ' ' + linkStatusText(existing) : ''}`;
+    };
     const sync = () => {
       $$('[data-show]', modal).forEach((f) => (f.hidden = !f.dataset.show.split(' ').includes(draft.type)));
       $('#fTargetLabel', modal).textContent = draft.type === 'duration' ? 'Daily goal (minutes)' : 'Daily goal';
@@ -820,6 +845,7 @@
       const days = draft.days.length ? draft.days : [0, 1, 2, 3, 4, 5, 6];
       $('#fSchedHint', modal).textContent = `${scheduleText({ days: draft.days })} — unscheduled days won’t break your streak.`;
       $$('[data-day]', modal).forEach((b) => b.setAttribute('aria-pressed', days.includes(Number(b.dataset.day))));
+      linkUI();
     };
     const fillFrom = (tp) => {
       Object.assign(draft, { target: 1, unit: '', step: 1 }, tp);
@@ -864,17 +890,48 @@
       const v = e.target.value.trim();
       if (v) { draft.icon = v; $$('[data-emoji]', modal).forEach((x) => x.setAttribute('aria-pressed', x.dataset.emoji === v)); }
     });
-    form.addEventListener('submit', (e) => {
+    if ($('#fLinkSrc', modal)) {
+      $('#fLinkSrc', modal).addEventListener('change', () => { linkUI(); if ($('#fLinkSrc', modal).value) $('#fLinkUser', modal).focus(); });
+      $('#fLinkUser', modal).addEventListener('input', linkUI);
+    }
+    let saving = false;
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (saving) return;
       const name = $('#fName', modal).value.trim();
       if (!name) { $('#fName', modal).focus(); toast('Give your tracker a name'); return; }
       const target = Math.max(0.01, Number($('#fTarget', modal).value) || 1);
       const step = Math.max(0.01, Number($('#fStep', modal).value) || 1);
       const data = { name, icon: draft.icon || '✨', color: draft.color, type: draft.type, target, step, unit: $('#fUnit', modal).value.trim(), days: draft.days };
       if (draft.type === 'duration') data.unit = 'min';
-      if (isNew) { const t = S.addTracker(data); toast(`${t.icon} ${t.name} created`); }
-      else { S.updateTracker(existing.id, data); toast('Saved'); }
+
+      // Auto-update link: a new or changed profile is checked before saving.
+      const srcEl = $('#fLinkSrc', modal);
+      let link = null, found = null;
+      if (srcEl && srcEl.value && ['check', 'count'].includes(draft.type)) {
+        const src = srcEl.value, user = parseHandle(src, $('#fLinkUser', modal).value);
+        const hint = $('#fLinkHint', modal);
+        const fail = (msg) => { hint.textContent = msg; hint.classList.add('is-error'); $('#fLinkUser', modal).focus(); };
+        if (!user) return fail(`Enter your ${LINKS[src].label} username.`);
+        const prev = existing && existing.link;
+        if (prev && prev.src === src && prev.user.toLowerCase() === user.toLowerCase()) link = prev;
+        else {
+          const btn = form.querySelector('[type="submit"]'), label = btn.textContent;
+          saving = true; btn.disabled = true; btn.textContent = 'Checking profile…';
+          try { found = await lookupProfile(src, user); }
+          catch (err) { return fail(linkErrorText(src, user, err.code)); }
+          finally { saving = false; btn.disabled = false; btn.textContent = label; }
+          if (!modal.open) return;
+          link = { src, user, tz: localTz() };
+        }
+      }
+      data.link = link;
+
+      let id;
+      if (isNew) { const t = S.addTracker(data); id = t.id; if (!found) toast(`${t.icon} ${t.name} created`); }
+      else { id = existing.id; S.updateTracker(id, data); if (!found) toast('Saved'); }
       closeModal();
+      if (found) afterLinked(id, link, found);
     });
 
     openModal();
@@ -1494,6 +1551,7 @@
       return;
     }
     if (type === 'tasks') { if (route === 'today') refreshTodo(); return; }
+    if (type === 'auto') { renderRemote(); return; }
     if (type === 'trackers' || type === 'reset') render();
     if (type === 'remote') { applySettings(); renderRemote(); }
   });
@@ -2021,6 +2079,137 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.pruneTasks(); checkTaskReminders(); } });
 
   /* ======================================================================
+     Auto-update from coding profiles (LeetCode, Codeforces).
+     Signed in: the activity-sync function writes new days into your synced
+     data (hourly in the background, and right away when Lifelogs opens).
+     Signed out: Lifelogs asks the function for your public activity and fills
+     in days on this device.
+     ====================================================================== */
+  const LINKS = {
+    leetcode: { label: 'LeetCode', parse: /leetcode\.com\/(?:u\/)?([A-Za-z0-9_.-]+)/i },
+    codeforces: { label: 'Codeforces', parse: /codeforces\.com\/profile\/([A-Za-z0-9_.-]+)/i },
+  };
+  const LINK_STATE_KEY = 'lifelogs.links';
+  const linkState = {
+    get() { try { const o = JSON.parse(localStorage.getItem(LINK_STATE_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return {}; } },
+    save(v) { try { localStorage.setItem(LINK_STATE_KEY, JSON.stringify(v)); } catch (_) {} },
+  };
+  const linksAvailable = () => !!(Y && Y.available);
+  const linkKeyOf = (l) => `${l.src}:${String(l.user).toLowerCase()}`;
+  /** Accept a username, "@username" or a pasted profile link. */
+  function parseHandle(src, input) {
+    let s = String(input || '').trim();
+    const m = LINKS[src] && s.match(LINKS[src].parse);
+    if (m) s = m[1];
+    s = s.replace(/^@/, '').replace(/\/+$/, '');
+    return /^[A-Za-z0-9_.-]{1,40}$/.test(s) ? s : '';
+  }
+  async function callActivity(body, auth = false) {
+    const cfg = window.PULSE_CONFIG || {};
+    let token = cfg.supabaseKey;
+    if (auth) {
+      const { data } = await Y.client.auth.getSession();
+      token = data && data.session && data.session.access_token;
+      if (!token) throw Object.assign(new Error('signed out'), { code: 'unauthorized' });
+    }
+    let res;
+    try {
+      res = await fetch(`${cfg.supabaseUrl}/functions/v1/activity-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.supabaseKey, Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+    } catch (err) { throw Object.assign(new Error('offline'), { code: 'offline' }); }
+    let j = null;
+    try { j = await res.json(); } catch (_) {}
+    if (res.ok && j) return j;
+    const code = j && typeof j.error === 'string' ? j.error : res.status === 404 ? 'not_deployed' : 'unreachable';
+    throw Object.assign(new Error(code), { code });
+  }
+  const lookupProfile = (src, user, tz = localTz()) => callActivity({ action: 'lookup', src, user, tz });
+  function linkErrorText(src, user, code) {
+    const label = LINKS[src] ? LINKS[src].label : 'the site';
+    switch (code) {
+      case 'not_found': return `Couldn’t find “${user}” on ${label}. Check the spelling, and that the profile is public.`;
+      case 'not_deployed': return 'Auto-update isn’t set up on the server yet (the activity-sync function is missing).';
+      case 'offline': return 'You’re offline. Connect to the internet to link a profile.';
+      default: return `Couldn’t reach ${label} right now. Try again in a minute.`;
+    }
+  }
+  function linkStatus(t) {
+    const st = t && t.link && linkState.get()[t.id];
+    return st && st.key === linkKeyOf(t.link) ? st : null;
+  }
+  function linkStatusText(t) {
+    const st = linkStatus(t);
+    if (!st || !st.at) return 'Not checked yet.';
+    const when = ago(st.at);
+    if (!st.ok) return `Last check ${when} failed: ${st.error === 'not_found' ? 'profile not found' : 'site unreachable'}.`;
+    return `Checked ${when} · solves on ${plural(Number(st.days) || 0, 'day')} in the last year.`;
+  }
+  function linkTagHTML(t) {
+    if (!t.link || !LINKS[t.link.src]) return '';
+    const st = linkStatus(t), bad = st && st.ok === false;
+    const title = `Updates from ${LINKS[t.link.src].label} (${t.link.user}). ${linkStatusText(t)}`;
+    return `<span class="link-tag${bad ? ' is-error' : ''}" title="${esc(title)}">${bad ? '⚠' : '↻'} ${esc(LINKS[t.link.src].label)}</span>`;
+  }
+
+  let linksBusy = false, linksLast = 0;
+  /** Check linked trackers now. Throttled to every 10 minutes unless forced. */
+  async function runLinks({ force = false } = {}) {
+    if (!linksAvailable() || linksBusy || navigator.onLine === false) return;
+    const linked = S.trackers().filter((t) => t.link && LINKS[t.link.src]);
+    if (!linked.length || (!force && Date.now() - linksLast < 10 * 60000)) return;
+    linksBusy = true; linksLast = Date.now();
+    const st = linkState.get(), now = new Date().toISOString();
+    try {
+      if (signedIn()) {
+        await Y.syncNow();                       // make sure the server has the latest links
+        let r = await callActivity({ action: 'sync' }, true);
+        if (linked.some((t) => !r.results[t.id])) {
+          // A link made moments ago may still be on its way up: try once more.
+          await new Promise((ok) => setTimeout(ok, 3000));
+          await Y.syncNow();
+          r = await callActivity({ action: 'sync' }, true);
+        }
+        for (const t of linked) {
+          const x = r.results[t.id];
+          if (x) st[t.id] = { key: linkKeyOf(t.link), at: x.checkedAt || now, ok: x.ok, error: x.error, days: x.activeDays };
+        }
+        if (Object.values(r.results).some((x) => x.added)) Y.syncNow();
+      } else {
+        for (const t of linked) {
+          const key = linkKeyOf(t.link), prev = st[t.id] && st[t.id].key === key ? st[t.id] : null;
+          try {
+            const found = await lookupProfile(t.link.src, t.link.user, t.link.tz);
+            S.autoFill(t.id, found.days, prev ? prev.mark : null);
+            st[t.id] = { key, at: now, ok: true, error: null, days: found.activeDays, mark: Math.max((prev && prev.mark) || 0, Number(found.latest) || 0) || null };
+          } catch (err) {
+            if (err.code === 'offline' || err.code === 'not_deployed') throw err;
+            st[t.id] = Object.assign({}, prev, { key, at: now, ok: false, error: err.code || 'unreachable' });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Lifelogs activity sync:', err);
+    } finally {
+      linkState.save(st);
+      linksBusy = false;
+      if (route === 'today' || route === 'trackers') renderRemote();
+    }
+  }
+  /** Right after linking: fill in what we found, remember it, and let the server take over when signed in. */
+  function afterLinked(id, link, found) {
+    const added = S.autoFill(id, found.days, null);
+    const st = linkState.get();
+    st[id] = { key: linkKeyOf(link), at: new Date().toISOString(), ok: true, error: null, days: found.activeDays, mark: Number(found.latest) || null };
+    linkState.save(st);
+    toast(`Linked to ${LINKS[link.src].label} · ${found.activeDays ? `solves on ${plural(found.activeDays, 'day')} in the last year${added ? ', filled in' : ''}` : 'no solves in the last year yet'}`, { duration: 4500 });
+    if (signedIn()) runLinks({ force: true });
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) runLinks(); });
+
+  /* ======================================================================
      PWA: install prompt + offline service worker
      ====================================================================== */
   let deferredInstall = null;
@@ -2051,11 +2240,13 @@
   if (Y) {
     Y.onFirstSyncConflict = chooseFirstSync;
     Y.onRecovery = () => openNewPassword(true);
-    let lastUser = null;
+    let lastUser = null, linksSynced = false;
     Y.onChange((info) => {
       updateSyncUI(info);
       const uid = info.user ? info.user.id : null;
-      if (uid !== lastUser) { lastUser = uid; if (uid) refreshReminders(); if (route === 'settings') render({ quiet: true }); }
+      if (uid !== lastUser) { lastUser = uid; linksSynced = false; if (uid) refreshReminders(); if (route === 'settings') render({ quiet: true }); }
+      // Once this account's data is in, check linked coding profiles.
+      if (uid && info.status === 'synced' && !linksSynced) { linksSynced = true; runLinks({ force: true }); }
     });
     $('#syncChip').addEventListener('click', () => { location.hash = 'settings'; });
     Y.init();
@@ -2070,6 +2261,7 @@
   window.addEventListener('hashchange', navigate);
   navigate();
   setTimeout(checkTaskReminders, 1500);
+  setTimeout(() => { if (!signedIn()) runLinks({ force: true }); }, 2500);
 
   // Optional deep links from the manifest shortcuts: ?action=new
   const params = new URLSearchParams(location.search);
