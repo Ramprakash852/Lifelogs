@@ -59,7 +59,7 @@
     <p>Lifelogs does not ask for access to your Google contacts, Drive, Gmail or any other Google data. Sign-in with Google is used only to log you in.</p>
 
     <h2>Reminders</h2>
-    <p>If you turn on daily reminders, we store this device’s push subscription (an address issued by your browser’s push service, such as Google or Apple), the reminder time you chose and your time zone. At that time our server checks your synced trackers and, only if something is still left to log, sends a short notification through that push service. The notification text is encrypted so the push service can’t read it. Turning reminders off or signing out deletes this information.</p>
+    <p>If you turn on reminders while signed in, we store this device’s push subscription (an address issued by your browser’s push service, such as Google or Apple), the daily reminder time you chose and your time zone. For the daily reminder, our server checks your synced trackers at that time and, only if something is still left to log, sends a short notification through that push service. For a to-do task with a reminder, the server sends the task’s title at the time you set, and keeps a short record that it was sent (deleted after a week) so it isn’t sent twice. Notification text is encrypted so the push service can’t read it. Signing out deletes this device’s push subscription. To-do tasks are stored like the rest of your data and synced to your account when you’re signed in. Ticked tasks are deleted the day after you tick them.</p>
     <p>The built-in timer runs entirely on your device; only the minutes you log are saved.</p>
 
     <h2>Where your data is stored</h2>

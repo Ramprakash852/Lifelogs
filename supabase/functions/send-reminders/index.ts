@@ -1,12 +1,13 @@
 // =============================================================================
-// Lifelogs — daily reminders (Supabase Edge Function, Deno)
+// Lifelogs — reminders (Supabase Edge Function, Deno)
 //
-// Called every 10 minutes by pg_cron (see supabase/reminders.sql). For each
-// device that turned reminders on, at its chosen local time, it looks at that
-// user's synced trackers for today and sends a Web Push notification only if
-// something is still left to log.
+// Called every minute by pg_cron (see supabase/reminders.sql). It sends:
+// - the daily check-in: for each device with the daily reminder on, at its
+//   chosen local time, only if something is still left to log today;
+// - to-do reminders: for each open task whose reminder time has come, to every
+//   registered device of that user (each task reminder is sent once).
 //
-// Also called by the app's "Send test" button with the user's own sign-in token.
+// A signed-in user can also call it with their own token to get a test push.
 //
 // No dependencies: Web Push encryption (RFC 8291) and VAPID (RFC 8292) are
 // implemented with the standard Web Crypto API.
@@ -205,7 +206,8 @@ async function rest(path: string, init: RequestInit = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string; remind_at: string; tz: string; last_sent_on: string | null };
+type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string; remind_at: string; tz: string; last_sent_on: string | null; daily?: boolean };
+type PushOpts = { tag?: string; topic?: string };
 
 async function userDay(userId: string, day: string) {
   const uid = encodeURIComponent(userId);
@@ -224,15 +226,16 @@ function vapidSubject(): string {
   return 'mailto:reminders@lifelogs.app';
 }
 
-export async function send(sub: Sub, message: { title: string; body: string }): Promise<number> {
+export async function send(sub: Sub, message: { title: string; body: string }, opts: PushOpts = {}): Promise<number> {
   if (!isPushEndpoint(sub.endpoint)) return 410;   // treat as gone; row gets removed
-  const payload = enc.encode(JSON.stringify({ ...message, url: './#today', tag: 'lifelogs-daily' }));
+  const payload = enc.encode(JSON.stringify({ ...message, url: './#today', tag: opts.tag || 'lifelogs-daily' }));
   const body = await encryptPayload(sub.p256dh, sub.auth, payload);
   const res = await fetch(sub.endpoint, {
     method: 'POST',
     headers: {
       'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream',
-      TTL: '14400', Urgency: 'normal', Topic: 'lifelogs-daily',
+      // Topic: a newer message with the same topic replaces an undelivered older one (so one per task).
+      TTL: '14400', Urgency: opts.topic ? 'high' : 'normal', Topic: opts.topic || 'lifelogs-daily',
       Authorization: await vapidAuthorization(sub.endpoint, vapidSubject(), secret('VAPID_PUBLIC_KEY'), secret('VAPID_PRIVATE_KEY')),
     },
     body,
@@ -247,12 +250,14 @@ const markSent = (id: string, day: string) => rest(`lifelogs_push?id=eq.${encode
 /** Cron run: every device whose reminder time has arrived (within the last hour) and hasn't had today's yet. */
 async function runScheduled() {
   const subs = await rest('lifelogs_push?select=*') as Sub[];
+  const tasks = await runTasks(subs).catch((err) => { console.error('task reminders failed', err); return { sent: 0, failed: -1 }; });
   const now = new Date();
   const statusCache = new Map<string, Awaited<ReturnType<typeof userDay>>>();
   let sent = 0, skipped = 0, removed = 0;
   for (const sub of subs) {
     const local = localNow(now, sub.tz);
     const at = minutesOf(sub.remind_at);
+    if (sub.daily === false) continue;   // device only registered for to-do reminders
     if (sub.last_sent_on === local.day || local.minutes < at || local.minutes - at >= 60) continue;
     try {
       const k = `${sub.user_id}|${local.day}`;
@@ -265,7 +270,55 @@ async function runScheduled() {
       else console.warn('push failed', status);
     } catch (err) { console.error('reminder error', err); }
   }
-  return { sent, skipped, removed };
+  return { sent, skipped, removed, tasks };
+}
+
+/* ---------------- To-do reminders ---------------- */
+type TaskRow = { user_id: string; key: string; data: { title?: unknown; remindAt?: unknown; done?: unknown } };
+export const taskTopic = (key: string) => ('t' + key.replace(/[^A-Za-z0-9_-]/g, '')).slice(0, 32);
+
+/** Tasks whose reminder time is in the last hour, not done, not yet sent → push to all the user's devices. */
+async function runTasks(subs: Sub[]) {
+  const now = Date.now();
+  const from = new Date(now - 60 * 60000).toISOString(), to = new Date(now).toISOString();
+  const due = await rest(
+    `pulse_items?select=user_id,key,data&kind=eq.task&deleted=is.false&data->>done=eq.false` +
+    `&data->>remindAt=gte.${encodeURIComponent(from)}&data->>remindAt=lte.${encodeURIComponent(to)}&limit=1000`,
+  ) as TaskRow[];
+  let sent = 0, failed = 0;
+  for (const task of due) {
+    const remindAt = String(task.data?.remindAt || '');
+    const title = String(task.data?.title || '').slice(0, 120).trim();
+    if (!remindAt || !title) continue;
+    // Claim it first (primary key = user + task + time) so overlapping runs never send twice.
+    const claimed = await rest('lifelogs_task_sent?on_conflict=user_id,task_key,remind_at', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation,resolution=ignore-duplicates' },
+      body: JSON.stringify({ user_id: task.user_id, task_key: task.key, remind_at: remindAt }),
+    }) as unknown[];
+    if (!claimed || !claimed.length) continue;
+    const mine = subs.filter((s) => s.user_id === task.user_id);
+    let ok = 0, retry = false;
+    for (const sub of mine) {
+      try {
+        const status = await send(sub, { title: `🔔 ${title}`, body: 'Reminder from your to-do list' }, { tag: `lifelogs-task-${task.key}`.slice(0, 64), topic: taskTopic(task.key) });
+        if (gone(status)) await removeSub(sub.id);
+        else if (status >= 200 && status < 300) ok++;
+        else { retry = true; console.warn('task push failed', status); }
+      } catch (err) { retry = true; console.error('task push error', err); }
+    }
+    if (ok) sent++;
+    else if (retry) {
+      // Nothing got through: release the claim so the next run (a minute later) tries again.
+      failed++;
+      await rest(`lifelogs_task_sent?user_id=eq.${encodeURIComponent(task.user_id)}&task_key=eq.${encodeURIComponent(task.key)}&remind_at=eq.${encodeURIComponent(remindAt)}`, { method: 'DELETE' }).catch(() => {});
+    }
+  }
+  // Housekeeping once an hour: forget claims older than a week.
+  if (new Date(now).getUTCMinutes() === 0) {
+    await rest(`lifelogs_task_sent?sent_at=lt.${encodeURIComponent(new Date(now - 7 * 864e5).toISOString())}`, { method: 'DELETE' }).catch(() => {});
+  }
+  return { sent, failed, due: due.length };
 }
 
 /** "Send test" from the app: every device of the signed-in user gets a notification now. */

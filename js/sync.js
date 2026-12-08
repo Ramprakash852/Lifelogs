@@ -40,6 +40,7 @@
   let firstSyncing = false;             // the "combine your data?" step is in progress
   let gen = 0;                          // bumps on every sign-in/out; stale async work checks it and bails
   let handlingUser = Promise.resolve();
+  let tasksBlocked = false;             // server schema predates to-do tasks (supabase/reminders.sql not re-run yet)
   const listeners = new Set();
 
   /* ---------------- persistence of sync metadata ---------------- */
@@ -72,6 +73,12 @@
       for (const tid in st.entries[day]) {
         const key = `${day}|${tid}`;
         m.set(idOf('entry', key), { kind: 'entry', key, data: { v: st.entries[day][tid] } });
+      }
+    }
+    if (!tasksBlocked) {
+      for (const t of st.tasks || []) {
+        const { id, ...data } = t;
+        m.set(idOf('task', id), { kind: 'task', key: id, data });
       }
     }
     m.set(idOf('settings', 'settings'), { kind: 'settings', key: 'settings', data: pick(st.settings, SYNCED_SETTINGS) });
@@ -140,6 +147,13 @@
           if (idx >= 0) st.trackers[idx] = t; else st.trackers.push(t);
         }
         trackersTouched = true;
+      } else if (r.kind === 'task') {
+        if (!C.id(r.key)) continue;
+        st.tasks ||= [];
+        const idx = st.tasks.findIndex((t) => t.id === r.key);
+        const t = r.deleted || !r.data ? null : C.task(Object.assign({}, r.data, { id: r.key }));
+        if (!t) { if (idx >= 0) st.tasks.splice(idx, 1); }
+        else if (idx >= 0) st.tasks[idx] = t; else st.tasks.push(t);
       } else if (r.kind === 'settings' && !r.deleted && r.data) {
         Object.assign(st.settings, pick(C.settings(r.data, st.settings), SYNCED_SETTINGS));
       } else {
@@ -191,11 +205,20 @@
 
   async function push(g) {
     const changes = pendingChanges();
-    for (let i = 0; i < changes.length; i += BATCH) {
-      const batch = changes.slice(i, i + BATCH);
+    // Tasks go in their own batches so an older database that doesn't know them can't block everything else.
+    const batches = [];
+    for (const group of [changes.filter((c) => c.kind !== 'task'), changes.filter((c) => c.kind === 'task')]) {
+      for (let i = 0; i < group.length; i += BATCH) batches.push(group.slice(i, i + BATCH));
+    }
+    for (const batch of batches) {
       const rows = batch.map((c) => ({ user_id: user.id, kind: c.kind, key: c.key, data: c.data, deleted: c.deleted }));
       const { error } = await client.from(TABLE).upsert(rows, { onConflict: 'user_id,kind,key' });
       check(g);
+      if (error && batch[0].kind === 'task' && error.code === '23514') {
+        tasksBlocked = true;
+        console.warn('Lifelogs sync: the database doesn’t accept to-do tasks yet. Re-run supabase/reminders.sql. Tasks stay on this device until then.');
+        break;
+      }
       if (error) throw error;
       for (const c of batch) { if (c.deleted) delete meta.snap[c.id]; else meta.snap[c.id] = c.c; }
       saveMeta();
@@ -244,7 +267,7 @@
     const rows = await fetchSince(null, g);
     const remoteHasData = rows.some((r) => !r.deleted && r.kind !== 'settings');
     const st = S.state;
-    const localHasData = st.trackers.length > 0 || Object.keys(st.entries).length > 0;
+    const localHasData = st.trackers.length > 0 || Object.keys(st.entries).length > 0 || (st.tasks || []).length > 0;
 
     let mode = 'merge';
     if (localHasData && (remoteHasData || foreign) && api.onFirstSyncConflict) {
@@ -259,6 +282,7 @@
       if (mode === 'replace' && foreign) st.settings.name = '';
       st.trackers.length = 0;
       for (const k of Object.keys(st.entries)) delete st.entries[k];
+      st.tasks = [];
       applyRemote(rows, { force: true });
       S.touch('remote');
     } else {
@@ -309,6 +333,7 @@
         // A different account was last synced on this device (and never signed out) — don't mix their data.
         S.state.trackers.length = 0;
         for (const k of Object.keys(S.state.entries)) delete S.state.entries[k];
+        S.state.tasks = [];
         S.state.settings.name = '';
         S.touch('remote');
         resetMeta(null, null);

@@ -12,7 +12,8 @@ Use it on a single device with no account at all, or **sign in to sync across al
 - **Insights:** completion rate vs. the previous period, perfect days, streaks, completion by tracker, a GitHub-style year heatmap, trend charts, day-of-week patterns, and a data-table view (7D / 30D / 90D / 1Y)
 - **Smart insights:** a daily message on Today, a written summary on Insights and a write-up for each tracker, all generated on-device from your own data (nothing is sent anywhere) and revealed with a typing effect
 - **Built-in timer:** start a timer on any duration tracker; it keeps counting if you close the app and logs the minutes when you stop
-- **Daily reminders:** an optional push notification at your chosen time, only when something is still left to log (needs an account; see *Set up reminders*)
+- **To-do list:** quick one-off tasks on the Today screen, each with its own optional reminder. Ticked tasks clear away the next day
+- **Reminders:** an optional daily nudge at your chosen time (only when something is still left to log), plus per-task reminders. With an account they arrive even when Lifelogs is closed (see *Set up reminders*); without one, Lifelogs reminds you while it's open
 - **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for the daily insight, celebrations and haptics
 - **Accounts & live sync (optional):** email/password (or Google) sign-in through Supabase. Changes on one device show up on your others in real time. It keeps working offline and catches up when you reconnect.
 - **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, erase
@@ -98,12 +99,13 @@ icons/                App icons (SVG + PNG + maskable + Apple touch)
 
 ## Set up reminders (optional)
 
-Reminders are sent by a small Supabase Edge Function on a schedule. One-time setup:
+Reminders are sent by a small Supabase Edge Function that runs every minute. One-time setup:
 
 1. **Keys.** `js/config.js` holds the public push key (`vapidPublicKey`). The matching private key and a scheduler password are in your local `.secrets/push-secrets.txt` (never committed).
 2. **Secrets.** Supabase → Edge Functions → Secrets: add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `REMINDER_CRON_SECRET` from that file. Optionally add `VAPID_SUBJECT` = `mailto:you@example.com`.
 3. **Function.** Supabase → Edge Functions → Deploy a new function → Via editor. Name it `send-reminders`, paste `supabase/functions/send-reminders/index.ts`, deploy. Then open the function's settings and turn **off** "Verify JWT" (the function checks its own callers).
    With the CLI instead: `supabase functions deploy send-reminders --no-verify-jwt`.
 4. **Database.** Open `supabase/reminders.sql`, replace `PASTE_REMINDER_CRON_SECRET_HERE` with your `REMINDER_CRON_SECRET`, and run it in the SQL Editor.
-5. **Try it.** In the app: Settings → Reminders → turn on, set the time a few minutes ahead and leave something unlogged. The reminder arrives within 10 minutes of that time. On iPhone, add Lifelogs to the Home Screen first.
+   Already set up before the to-do list existed? Re-run the file unchanged (the saved secret is kept) and redeploy the function. Until then, tasks stay on each device and don't sync.
+5. **Try it.** Add a task on Today, tap its 🔔 and choose a time a few minutes ahead. The reminder arrives within a minute of that time, even with Lifelogs closed. On iPhone, add Lifelogs to the Home Screen first.
 

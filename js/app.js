@@ -89,6 +89,7 @@
     upload: '<svg viewBox="0 0 24 24"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14"/></svg>',
     calendar: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/></svg>',
     sparkle: '<svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M6 18l2.5-2.5m7-7L18 6"/></svg>',
+    bell: '<svg viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>',
   }[name] || '');
 
   /* ======================================================================
@@ -185,6 +186,7 @@
     if (!trackers.length) {
       view.innerHTML = `
         ${heroHTML(isToday, dateLabel)}
+        ${isToday ? todoHTML() : ''}
         <div class="empty">
           <div class="emoji">🌱</div>
           <h2>Start tracking what matters</h2>
@@ -204,6 +206,7 @@
     view.innerHTML = `
       ${heroHTML(isToday, dateLabel)}
       <div class="week" id="week">${weekHTML()}</div>
+      ${isToday ? todoHTML() : ''}
       <div class="section-title">
         <h2>${isToday ? 'Today’s trackers' : 'Trackers'}</h2>
         <span><button class="btn btn--ghost btn--sm" data-action="new-tracker">${icon('plus')} New</button></span>
@@ -977,7 +980,7 @@
             <button class="btn btn--ghost btn--sm" data-action="import">${icon('upload')} Import</button></div></div>
           <div class="setting"><div class="setting__text"><strong>Spreadsheet</strong><span>Open in Excel, Numbers or Google Sheets</span></div>
             <button class="btn btn--ghost btn--sm" data-action="export-csv">${icon('download')} Export CSV</button></div>
-          <div class="setting"><div class="setting__text"><strong>Erase all data</strong><span>Deletes all trackers and entries. Settings are kept.</span></div>
+          <div class="setting"><div class="setting__text"><strong>Erase all data</strong><span>Deletes all trackers, entries and tasks. Settings are kept.</span></div>
             <button class="btn btn--danger btn--sm" data-action="erase">${icon('trash')} Erase</button></div>
         </section>
 
@@ -1295,7 +1298,7 @@
       if (e.target.closest('[data-yes]')) {
         const wipe = $('#soWipe', modal).checked;
         closeModal();
-        if (reminders.get().on) await disableReminders().catch(() => {});
+        await removeDevicePush().catch(() => {});
         await Y.signOut({ wipe });
         selected = d.todayKey();
         render();
@@ -1323,6 +1326,9 @@
     switch (a) {
       /* Today */
       case 'toggle': log(id, !S.get(selected, id)); break;
+      case 'task-add': addTaskFromInput(); break;
+      case 'task-toggle': toggleTask(el.closest('[data-task]').dataset.task); break;
+      case 'task-edit': { const tk = S.task(el.closest('[data-task]').dataset.task); if (tk) openTaskEditor(tk); break; }
       case 'inc': log(id, round2((Number(S.get(selected, id)) || 0) + (t.type === 'duration' ? Number(t.step) || 5 : Number(t.step) || 1))); break;
       case 'dec': log(id, Math.max(0, round2((Number(S.get(selected, id)) || 0) - (t.type === 'duration' ? Number(t.step) || 5 : Number(t.step) || 1)))); break;
       case 'add': log(id, (Number(S.get(selected, id)) || 0) + Number(el.dataset.amount)); break;
@@ -1371,8 +1377,8 @@
       case 'import': $('#importFile').click(); break;
       case 'erase': {
         const ok = await confirmDialog({ title: 'Erase all data?', message: signedIn()
-          ? 'All trackers and entries will be permanently deleted <strong>from your account and every device signed in to it</strong>. This cannot be undone.'
-          : 'All trackers and entries on this device will be permanently deleted. This cannot be undone.', ok: 'Erase everything', danger: true });
+          ? 'All trackers, entries and tasks will be permanently deleted <strong>from your account and every device signed in to it</strong>. This cannot be undone.'
+          : 'All trackers, entries and tasks on this device will be permanently deleted. This cannot be undone.', ok: 'Erase everything', danger: true });
         if (ok) { S.clearAll(); toast('All data erased'); }
         break;
       }
@@ -1430,6 +1436,7 @@
   });
   view.addEventListener('keydown', (e) => {
     if (e.target.dataset.action === 'number' && e.key === 'Enter') e.target.blur();
+    if (e.target.id === 'taskInput' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTaskFromInput(); }
   });
 
   async function importFile(file) {
@@ -1486,6 +1493,7 @@
       render();
       return;
     }
+    if (type === 'tasks') { if (route === 'today') refreshTodo(); return; }
     if (type === 'trackers' || type === 'reset') render();
     if (type === 'remote') { applySettings(); renderRemote(); }
   });
@@ -1509,6 +1517,7 @@
     if (now !== lastToday) {
       if (selected === lastToday) selected = now;
       lastToday = now;
+      S.pruneTasks(now);
       render();
     }
   };
@@ -1634,8 +1643,9 @@
     get() {
       try {
         const o = JSON.parse(localStorage.getItem(REMINDERS_KEY) || '{}');
-        return { on: o.on === true, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(o.time) ? o.time : '20:00' };
-      } catch (_) { return { on: false, time: '20:00' }; }
+        // on = daily check-in reminder; device = this device is registered for pushes (daily and/or task reminders)
+        return { on: o.on === true, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(o.time) ? o.time : '20:00', device: o.device === true };
+      } catch (_) { return { on: false, time: '20:00', device: false }; }
     },
     save(v) { try { localStorage.setItem(REMINDERS_KEY, JSON.stringify(v)); } catch (_) {} },
   };
@@ -1658,40 +1668,71 @@
     if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
     return sub;
   }
-  async function saveSubscription(sub, time, { resetToday = false } = {}) {
+  async function saveSubscription(sub, { time, daily, resetToday = false }) {
     const j = sub.toJSON();
-    const row = { user_id: Y.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, remind_at: time, tz: localTz() };
+    const row = { user_id: Y.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, remind_at: time, tz: localTz(), daily };
     if (resetToday) row.last_sent_on = null;
-    const { error } = await Y.client.from('lifelogs_push').upsert(row, { onConflict: 'endpoint' });
+    let { error } = await Y.client.from('lifelogs_push').upsert(row, { onConflict: 'endpoint' });
+    if (error && /daily/.test(error.message || '')) {
+      // Database not updated for task reminders yet (supabase/reminders.sql not re-run): keep the daily reminder working.
+      delete row.daily;
+      ({ error } = await Y.client.from('lifelogs_push').upsert(row, { onConflict: 'endpoint' }));
+    }
     if (error) throw error;
   }
-  async function enableReminders(time) {
-    const perm = await Notification.requestPermission();
+  /** Register this device for pushes. Call from a tap: it may ask for notification permission. */
+  async function registerDevice({ daily = reminders.get().on, resetToday = false } = {}) {
+    const perm = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
     if (perm !== 'granted') throw new Error(perm === 'denied' ? 'blocked' : 'dismissed');
+    const time = reminders.get().time;
     let sub = await currentSubscription({ create: true });
-    try { await saveSubscription(sub, time, { resetToday: true }); }
+    try { await saveSubscription(sub, { time, daily, resetToday }); }
     catch (err) {
       // This browser's subscription may still be registered to another account → start fresh.
       await sub.unsubscribe().catch(() => {});
       sub = await currentSubscription({ create: true });
-      await saveSubscription(sub, time, { resetToday: true });
+      await saveSubscription(sub, { time, daily, resetToday });
     }
-    reminders.save({ on: true, time });
+    reminders.save({ ...reminders.get(), device: true });
   }
-  async function disableReminders() {
+  /** Remove this device's registration (sign-out, or nothing left to remind about). */
+  async function removeDevicePush() {
+    const r = reminders.get();
+    reminders.save({ ...r, on: false, device: false });
+    if (!pushAvailable()) return;
     const sub = await currentSubscription().catch(() => null);
     if (sub) {
       if (signedIn()) await Y.client.from('lifelogs_push').delete().eq('endpoint', sub.endpoint);
       await sub.unsubscribe().catch(() => {});
     }
-    reminders.save({ ...reminders.get(), on: false });
+  }
+  /** Open tasks whose reminder hasn't fired yet (or only just did). */
+  const pendingTaskReminders = () => S.tasks().some((t) => !t.done && t.remindAt && Date.parse(t.remindAt) > Date.now() - 3600e3);
+  async function enableReminders(time) {
+    reminders.save({ ...reminders.get(), time });
+    await registerDevice({ daily: true, resetToday: true });
+    reminders.save({ ...reminders.get(), on: true, time });
+  }
+  async function disableReminders() {
+    if (pendingTaskReminders() && signedIn()) {
+      // Task reminders still need this device: keep it registered, just stop the daily nudge.
+      const sub = await currentSubscription({ create: true });
+      await saveSubscription(sub, { time: reminders.get().time, daily: false });
+      reminders.save({ ...reminders.get(), on: false });
+    } else {
+      await removeDevicePush();
+    }
   }
   /** On start-up and sign-in: keep the server copy current (time zone changes, renewed subscriptions). */
   async function refreshReminders() {
     const r = reminders.get();
-    if (!r.on || !VAPID_KEY || !pushAvailable() || !signedIn()) return;
-    if (Notification.permission !== 'granted') { reminders.save({ ...r, on: false }); return; }
-    try { await saveSubscription(await currentSubscription({ create: true }), r.time); } catch (err) { console.warn('Lifelogs reminders:', err); }
+    if (!VAPID_KEY || !pushAvailable() || !signedIn()) return;
+    if (!r.on && !pendingTaskReminders()) return;
+    if (Notification.permission !== 'granted') { reminders.save({ ...r, on: false, device: false }); return; }
+    try {
+      await saveSubscription(await currentSubscription({ create: true }), { time: r.time, daily: r.on });
+      reminders.save({ ...reminders.get(), device: true });
+    } catch (err) { console.warn('Lifelogs reminders:', err); }
   }
 
   function remindersHTML() {
@@ -1744,10 +1785,241 @@
     reminders.save({ ...reminders.get(), time });
     try {
       const sub = await currentSubscription({ create: true });
-      await saveSubscription(sub, time, { resetToday: true });
+      await saveSubscription(sub, { time, daily: true, resetToday: true });
       toast(`Reminder moved to ${time}`);
     } catch (err) { console.warn('Lifelogs reminders:', err); toast('Couldn’t save the new time. Check your connection and try again.'); }
   }
+  /* ======================================================================
+     To-do list — one-off tasks, each with an optional reminder.
+     Signed in: the reminder is pushed by the server (works with Lifelogs closed).
+     Otherwise: Lifelogs notifies while it's open.
+     ====================================================================== */
+  const NOTIFIED_KEY = 'lifelogs.taskNotified';
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const localDateVal = (x) => `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}`;
+  const localTimeVal = (x) => `${pad2(x.getHours())}:${pad2(x.getMinutes())}`;
+
+  function fmtWhen(iso) {
+    const at = new Date(iso);
+    const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const k = d.toKey(at), today = d.todayKey();
+    if (k === today) return time;
+    if (k === d.addDays(today, 1)) return `Tomorrow ${time}`;
+    if (k === d.addDays(today, -1)) return `Yesterday ${time}`;
+    const days = d.diffDays(today, k);
+    if (days > 1 && days < 7) return `${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+    return `${at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+  }
+  function sortedTasks() {
+    const all = S.tasks();
+    // Tasks with a reminder first (soonest first), then the rest in the order they were added.
+    const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+    const open = all.filter((t) => !t.done).sort((a, b) =>
+      (a.remindAt && b.remindAt ? cmp(a.remindAt, b.remindAt) : a.remindAt ? -1 : b.remindAt ? 1 : 0) || cmp(a.createdAt, b.createdAt));
+    return open.concat(all.filter((t) => t.done));
+  }
+  function todoHTML() {
+    const list = sortedTasks();
+    const open = list.filter((t) => !t.done).length;
+    const now = Date.now();
+    const rows = list.map((t) => {
+      const late = !t.done && t.remindAt && Date.parse(t.remindAt) <= now;
+      const when = t.remindAt ? fmtWhen(t.remindAt) : '';
+      const bell = t.done ? '' : `<button class="todo__bell${t.remindAt ? ' is-set' : ''}${late ? ' is-late' : ''}" data-action="task-edit" aria-label="${t.remindAt ? `Reminder ${esc(when)}, change it` : 'Set a reminder'}">${icon('bell')}${t.remindAt ? `<span>${esc(when)}</span>` : ''}</button>`;
+      return `<li class="todo__item${t.done ? ' is-done' : ''}" data-task="${t.id}">
+          <button class="todo__check" data-action="task-toggle" aria-pressed="${t.done}" aria-label="${t.done ? 'Mark as not done' : 'Mark as done'}: ${esc(t.title)}">${icon('check')}</button>
+          <button class="todo__title" data-action="task-edit">${esc(t.title)}</button>
+          ${bell}
+        </li>`;
+    }).join('');
+    return `<section class="card todo" id="todo" aria-labelledby="todoTitle">
+        <div class="todo__head"><h2 id="todoTitle">To-do</h2><span>${list.length ? (open ? `${open} left` : 'All done ✓') : ''}</span></div>
+        ${rows ? `<ul class="todo__list">${rows}</ul>` : ''}
+        <div class="todo__add">
+          <input class="input" id="taskInput" maxlength="200" placeholder="Add a task…" aria-label="New task" autocomplete="off" enterkeyhint="done">
+          <button class="btn btn--sm" data-action="task-add">${icon('plus')} Add</button>
+        </div>
+        ${list.length && !list.some((t) => t.remindAt) ? '<p class="hint todo__tip">Tap 🔔 on a task to get a reminder for it.</p>' : ''}
+      </section>`;
+  }
+  function refreshTodo() {
+    const el = $('#todo', view);
+    if (!el) return;
+    const input = $('#taskInput', view);
+    const focused = document.activeElement === input, value = input ? input.value : '';
+    el.outerHTML = todoHTML();
+    const next = $('#taskInput', view);
+    if (next) { next.value = value; if (focused) next.focus(); }
+  }
+  function addTaskFromInput() {
+    const input = $('#taskInput', view);
+    const title = input ? input.value.trim() : '';
+    if (!title) { if (input) input.focus(); return; }
+    input.value = '';
+    S.addTask(title);
+    if (S.settings.haptics && navigator.vibrate) navigator.vibrate(8);
+  }
+  function toggleTask(id) {
+    const t = S.task(id);
+    if (!t) return;
+    const done = !t.done;
+    S.updateTask(id, { done, doneOn: done ? d.todayKey() : null });
+    if (done && S.settings.haptics && navigator.vibrate) navigator.vibrate(12);
+    if (done && !S.tasks().some((x) => !x.done)) toast('All tasks done 🎉 Ticked tasks clear away tomorrow.');
+  }
+  function deleteTask(id) {
+    const snap = S.removeTask(id);
+    if (snap) toast(`Deleted “${snap.task.title.slice(0, 40)}”`, { action: 'Undo', onAction: () => S.restoreTask(snap), duration: 6000 });
+  }
+
+  /** What a reminder can do on this device right now. */
+  function reminderMode() {
+    if (!('Notification' in window)) return 'toast';
+    if (Notification.permission === 'denied') return 'blocked';
+    if (VAPID_KEY && Y && Y.available && signedIn() && pushAvailable() && !(isIOS() && !isStandalone())) return 'push';
+    return 'local';
+  }
+  function reminderNote(mode) {
+    if (mode === 'push') return 'You’ll get a notification on your signed-in devices, even when Lifelogs is closed.';
+    if (mode === 'blocked') return 'Notifications are blocked for Lifelogs. Allow them in your browser or phone settings to get reminders.';
+    if (isIOS() && !isStandalone()) return 'On iPhone, add Lifelogs to your Home Screen and sign in to get reminders when it’s closed.';
+    if (Y && Y.available && VAPID_KEY) return 'Without an account you’re reminded only while Lifelogs is open. Sign in to get reminders when it’s closed.';
+    return 'You’ll be reminded while Lifelogs is open.';
+  }
+  function quickTimes() {
+    const now = new Date(), out = [];
+    const inHour = new Date(now.getTime() + 60 * 60000); inHour.setSeconds(0, 0);
+    inHour.setMinutes(Math.ceil(inHour.getMinutes() / 5) * 5);
+    out.push(['In 1 hour', inHour]);
+    if (now.getHours() < 17) { const ev = new Date(now); ev.setHours(18, 0, 0, 0); out.push(['This evening', ev]); }
+    const tm = new Date(now); tm.setDate(tm.getDate() + 1); tm.setHours(9, 0, 0, 0); out.push(['Tomorrow morning', tm]);
+    return out;
+  }
+
+  function openTaskEditor(task) {
+    const at = task.remindAt ? new Date(task.remindAt) : null;
+    const quick = quickTimes();
+    const mode = reminderMode();
+    modal.innerHTML = `
+      <form class="form" id="taskForm" style="display:contents" novalidate>
+        <div class="modal__head"><h2 id="modalTitle">Task</h2>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" data-close aria-label="Close">${icon('close')}</button></div>
+        <div class="modal__body"><div class="form">
+          <div class="field"><label for="tTitle">What needs doing?</label>
+            <input class="input" id="tTitle" maxlength="200" value="${esc(task.title)}" autocomplete="off"></div>
+          <div class="field"><span class="label">Remind me</span>
+            <div class="chips" role="group" aria-label="Quick reminder times">
+              ${quick.map(([label, x], i) => `<button type="button" class="chip" data-quick="${i}">${esc(label)}</button>`).join('')}
+            </div>
+            <div class="todo__when">
+              <input class="input" type="date" id="tDate" aria-label="Reminder date" min="${d.todayKey()}" value="${at ? localDateVal(at) : ''}">
+              <input class="input input--time" type="time" id="tTime" aria-label="Reminder time" value="${at ? localTimeVal(at) : ''}">
+              <button type="button" class="btn btn--ghost btn--sm" data-clear ${at ? '' : 'hidden'}>No reminder</button>
+            </div>
+            <span class="hint" id="tHint">${esc(reminderNote(mode))}</span>
+          </div>
+        </div></div>
+        <div class="modal__foot">
+          <button type="button" class="btn btn--outline" data-del style="color:var(--critical)">${icon('trash')} Delete</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close>Cancel</button>
+          <button type="submit" class="btn">Save</button>
+        </div>
+      </form>`;
+    const date = $('#tDate', modal), time = $('#tTime', modal), hint = $('#tHint', modal), clear = $('[data-clear]', modal);
+    const showClear = () => { clear.hidden = !date.value && !time.value; };
+    const fail = (msg) => { hint.textContent = msg; hint.classList.add('is-error'); };
+    date.addEventListener('input', showClear);
+    time.addEventListener('input', () => { if (time.value && !date.value) date.value = d.todayKey(); showClear(); });
+
+    modal.onclick = (e) => {
+      if (e.target === modal) return closeModal();
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-close')) return closeModal();
+      if (b.dataset.quick != null) {
+        const x = quick[Number(b.dataset.quick)][1];
+        date.value = localDateVal(x); time.value = localTimeVal(x); showClear();
+      }
+      if (b.hasAttribute('data-clear')) { date.value = ''; time.value = ''; showClear(); }
+      if (b.hasAttribute('data-del')) { closeModal(); deleteTask(task.id); }
+    };
+    $('#taskForm', modal).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = $('#tTitle', modal).value.trim();
+      if (!title) { $('#tTitle', modal).focus(); return fail('Give the task a name.'); }
+      let remindAt = null;
+      if (date.value || time.value) {
+        if (!time.value) { time.focus(); return fail('Pick a time for the reminder.'); }
+        const when = new Date(`${date.value || d.todayKey()}T${time.value}`);
+        if (!Number.isFinite(when.getTime())) return fail('That date doesn’t look right.');
+        remindAt = when.toISOString();
+        if (remindAt !== task.remindAt && when.getTime() <= Date.now() + 30000) return fail('Pick a time in the future.');
+      }
+      const changed = remindAt && remindAt !== task.remindAt;
+      // Ask for notification permission while we still have the tap (browsers require it).
+      if (changed && 'Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
+      closeModal();
+      S.updateTask(task.id, { title, remindAt });
+      if (changed) armTaskReminder(remindAt);
+    });
+    openModal();
+  }
+
+  async function armTaskReminder(remindAt) {
+    const when = fmtWhen(remindAt), mode = reminderMode();
+    if (mode === 'push') {
+      try {
+        if (!reminders.get().device) await registerDevice();
+        return toast(`🔔 Reminder set for ${when}`);
+      } catch (err) {
+        console.warn('Lifelogs reminders:', err);
+        if (err && err.message === 'dismissed') return toast(`Reminder saved for ${when}, but Lifelogs needs permission to show notifications.`, { duration: 6000 });
+        return toast(`Reminder saved for ${when}. Lifelogs will remind you while it’s open; this device couldn’t be registered for notifications.`, { duration: 6000 });
+      }
+    }
+    if (mode === 'blocked') return toast(`Reminder saved for ${when}, but notifications are blocked for Lifelogs. Allow them in your settings.`, { duration: 7000 });
+    toast(`🔔 Reminder set for ${when}. ${reminderNote(mode)}`, { duration: 6000 });
+  }
+
+  /** While Lifelogs is open: fire reminders this device doesn't get from the server. */
+  function checkTaskReminders() {
+    const now = Date.now();
+    const serverDelivers = reminders.get().device && signedIn() && 'Notification' in window && Notification.permission === 'granted';
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem(NOTIFIED_KEY) || '{}') || {}; } catch (_) {}
+    let changed = false, crossed = false;
+    for (const t of S.tasks()) {
+      if (t.done || !t.remindAt || seen[t.id] === t.remindAt) continue;
+      const at = Date.parse(t.remindAt);
+      if (at > now) continue;
+      seen[t.id] = t.remindAt; changed = true; crossed = true;
+      if (!serverDelivers && now - at < 3600e3) notifyTask(t);
+    }
+    if (changed) {
+      for (const id of Object.keys(seen)) if (!S.task(id)) delete seen[id];
+      try { localStorage.setItem(NOTIFIED_KEY, JSON.stringify(seen)); } catch (_) {}
+    }
+    if (crossed && route === 'today') refreshTodo();   // show it as due
+  }
+  async function notifyTask(t) {
+    if ('Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(t.title.slice(0, 120), {
+          body: 'Reminder from your to-do list', icon: 'icons/icon-192.png?v=2', badge: 'icons/badge-96.png',
+          tag: `lifelogs-task-${t.id}`, data: { url: './index.html#today' },
+        });
+        return;
+      } catch (_) { /* fall back to an in-app message */ }
+    }
+    toast(`🔔 ${t.title}`, { action: 'Done', onAction: () => S.updateTask(t.id, { done: true, doneOn: d.todayKey() }), duration: 15000 });
+  }
+  setInterval(checkTaskReminders, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.pruneTasks(); checkTaskReminders(); } });
+
   /* ======================================================================
      PWA: install prompt + offline service worker
      ====================================================================== */
@@ -1794,8 +2066,10 @@
   initDrag();
   tickTimers();
   syncWakeLock();
+  S.pruneTasks();
   window.addEventListener('hashchange', navigate);
   navigate();
+  setTimeout(checkTaskReminders, 1500);
 
   // Optional deep links from the manifest shortcuts: ?action=new
   const params = new URLSearchParams(location.search);

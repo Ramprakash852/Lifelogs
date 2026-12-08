@@ -725,3 +725,46 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
   .app { display: block; }
   .card, .tcard { box-shadow: none; break-inside: avoid; }
 }
+
+/* ---------- To-do ---------- */
+.todo { margin-bottom: calc(var(--gap) + 6px); }
+.todo__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.todo__head span { color: var(--text-2); font-size: 13.5px; }
+.todo__list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; }
+.todo__item { display: flex; align-items: center; gap: 10px; min-height: 46px; border-top: 1px solid var(--border); }
+.todo__item:first-child { border-top: 0; }
+.todo__check {
+  flex: none; width: 28px; height: 28px; border-radius: 50%;
+  border: 2px solid var(--border); background: var(--surface-2);
+  display: grid; place-items: center; cursor: pointer;
+  transition: transform .15s var(--ease), background .2s, border-color .2s;
+}
+.todo__check svg { width: 16px; height: 16px; fill: none; stroke: transparent; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.todo__check:hover { border-color: var(--accent); }
+.todo__check:hover svg { stroke: var(--text-3); }
+.todo__check:active { transform: scale(.88); }
+.todo__check[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); animation: pop .35s var(--ease); }
+.todo__check[aria-pressed="true"] svg { stroke: var(--on-accent); }
+.todo__title {
+  flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 10px 0; cursor: pointer;
+  font: inherit; color: var(--text); overflow-wrap: anywhere;
+}
+.todo__item.is-done .todo__title { color: var(--text-3); text-decoration: line-through; }
+.todo__bell {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: 99px; background: none; cursor: pointer;
+  color: var(--text-3); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.todo__bell svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.todo__bell:hover { background: var(--surface-2); color: var(--text-2); }
+.todo__bell.is-set { color: var(--text-2); background: var(--surface-2); border-color: var(--border); }
+.todo__bell.is-late { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 35%, transparent); }
+.todo__add { display: flex; gap: 8px; align-items: center; }
+.todo__add .input { flex: 1; min-height: 38px; }
+.todo__add .btn { flex: none; }
+.todo__add .btn svg { width: 16px; height: 16px; }
+.todo__tip { margin-top: 8px; }
+.todo__when { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.todo__when input[type="date"] { width: auto; flex: 1 1 150px; }
+.todo__when .input--time { flex: 0 1 130px; }
+.field .hint.is-error { color: var(--critical); }

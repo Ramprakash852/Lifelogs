@@ -71,6 +71,7 @@
       },
       trackers: [],
       entries: {},          // { 'YYYY-MM-DD': { trackerId: value } }
+      tasks: [],            // one-off to-dos: { id, title, done, doneOn, remindAt, createdAt }
     };
   }
 
@@ -130,6 +131,24 @@
     if (isDayKey(t.createdAt)) out.createdAt = t.createdAt;
     return out;
   }
+  /** ISO timestamp (UTC) or null. Always re-serialised so string comparison works on the server. */
+  function cleanInstant(v) {
+    if (typeof v !== 'string' || v.length > 40) return null;
+    const t = Date.parse(v);
+    return Number.isFinite(t) && t >= 0 && t < 32503680000000 ? new Date(t).toISOString() : null;
+  }
+  function cleanTask(t) {
+    if (!isObj(t)) return null;
+    const id = cleanId(t.id), title = cleanStr(t.title, 200).replace(/\s+/g, ' ').trim();
+    if (!id || !title) return null;
+    const done = t.done === true;
+    return {
+      id, title, done,
+      doneOn: done && isDayKey(t.doneOn) ? t.doneOn : null,
+      remindAt: cleanInstant(t.remindAt),
+      createdAt: cleanInstant(t.createdAt) || new Date().toISOString(),
+    };
+  }
   function cleanValue(v) {
     if (typeof v === 'boolean') return v;
     if (typeof v === 'number') return Number.isFinite(v) && Math.abs(v) <= 1e12 ? v : undefined;
@@ -175,11 +194,15 @@
       }
       if (!Object.keys(entries[day]).length) delete entries[day];
     }
+    const taskIds = new Set();
+    const tasks = (Array.isArray(s.tasks) ? s.tasks : []).map(cleanTask)
+      .filter((t) => t && !taskIds.has(t.id) && taskIds.add(t.id));
     return {
       version: VERSION,
       settings: cleanSettings(s.settings, defaults().settings),
       trackers,
       entries,
+      tasks,
     };
   }
   // Load only after the validators above exist (they're consts, so order matters).
@@ -198,7 +221,7 @@
   /* ---------------- Public API ---------------- */
   const Store = {
     TYPES, dates, isDone, score, isScheduled, uid,
-    clean: { tracker: cleanTracker, value: cleanValue, coerce: coerceValue, settings: cleanSettings, isDayKey, id: cleanId },
+    clean: { tracker: cleanTracker, value: cleanValue, coerce: coerceValue, settings: cleanSettings, isDayKey, id: cleanId, task: cleanTask },
 
     get state() { return state; },
     get settings() { return state.settings; },
@@ -267,6 +290,47 @@
         (state.entries[k] ||= {})[id] = value;
       }
       commit('entry', { key: k, id });
+    },
+
+    /* To-do tasks (one-off; ticked ones are cleared the next day) */
+    tasks() { return state.tasks; },
+    task(id) { return state.tasks.find((t) => t.id === id); },
+    addTask(title, remindAt = null) {
+      const t = cleanTask({ id: uid(), title, remindAt, createdAt: new Date().toISOString() });
+      if (!t) return null;
+      state.tasks.push(t);
+      commit('tasks');
+      return t;
+    },
+    updateTask(id, patch) {
+      const i = state.tasks.findIndex((t) => t.id === id);
+      if (i < 0) return null;
+      const next = cleanTask(Object.assign({}, state.tasks[i], patch, { id }));
+      if (!next) return null;
+      if (next.done && !next.doneOn) next.doneOn = todayKey();
+      state.tasks[i] = next;
+      commit('tasks');
+      return next;
+    },
+    removeTask(id) {
+      const i = state.tasks.findIndex((t) => t.id === id);
+      if (i < 0) return null;
+      const [task] = state.tasks.splice(i, 1);
+      commit('tasks');
+      return { task, index: i };
+    },
+    restoreTask({ task, index }) {
+      if (!task || this.task(task.id)) return;
+      state.tasks.splice(Math.min(index, state.tasks.length), 0, task);
+      commit('tasks');
+    },
+    /** Drop tasks ticked before today. Returns true if anything was removed. */
+    pruneTasks(today = todayKey()) {
+      const keep = state.tasks.filter((t) => !(t.done && (!t.doneOn || t.doneOn < today)));
+      if (keep.length === state.tasks.length) return false;
+      state.tasks = keep;
+      commit('tasks');
+      return true;
     },
 
     /* Bulk */

@@ -9,7 +9,7 @@
 -- never overwrites Tuesday's run logged on your laptop.
 create table if not exists public.pulse_items (
   user_id    uuid        not null default auth.uid() references auth.users (id) on delete cascade,
-  kind       text        not null check (kind in ('tracker', 'entry', 'settings')),
+  kind       text        not null check (kind in ('tracker', 'entry', 'settings', 'task')),
   key        text        not null,
   data       jsonb,
   deleted    boolean     not null default false,   -- tombstone so deletions sync too
