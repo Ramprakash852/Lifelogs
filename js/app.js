@@ -836,7 +836,7 @@
       user.placeholder = `${L.label} username or profile link`;
       const prev = existing && existing.link;
       const same = prev && prev.src === src.value && prev.user.toLowerCase() === parseHandle(src.value, user.value).toLowerCase();
-      const dayRule = src.value === 'leetcode' ? ' Days match your LeetCode calendar (a day ends at midnight UTC).' : '';
+      const dayRule = DAY_RULE[src.value] || '';
       hint.textContent = `${draft.type === 'count' ? `Counts the problems you solve each day on ${L.label}` : `Ticks each day you solve a problem on ${L.label}`} (accepted only). Your profile must be public.${dayRule}${same ? ' ' + linkStatusText(existing) : ''}`;
     };
     const sync = () => {
@@ -2089,6 +2089,15 @@
   const LINKS = {
     leetcode: { label: 'LeetCode', parse: /leetcode\.com\/(?:u\/)?([A-Za-z0-9_.-]+)/i },
     codeforces: { label: 'Codeforces', parse: /codeforces\.com\/profile\/([A-Za-z0-9_.-]+)/i },
+    codechef: { label: 'CodeChef', parse: /codechef\.com\/users\/([A-Za-z0-9_.-]+)/i },
+    gfg: { label: 'GeeksforGeeks', parse: /geeksforgeeks\.org\/(?:user|profile)\/([A-Za-z0-9_.-]+)/i },
+  };
+  /** How each site decides which day a solve belongs to (shown under the username). */
+  const DAY_RULE = {
+    leetcode: ' Days match your LeetCode calendar (a day ends at midnight UTC).',
+    codechef: ' Days follow CodeChef’s calendar (India time).',
+    gfg: ' Days follow India time; each problem counts once, on the day you first solved it.',
+    codeforces: '',
   };
   const LINK_STATE_KEY = 'lifelogs.links';
   const linkState = {

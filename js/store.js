@@ -134,7 +134,7 @@
     return out;
   }
   /** Auto-update from a public coding profile: { src, user, tz }. Habit and counter trackers only. */
-  const LINK_SOURCES = ['leetcode', 'codeforces'];
+  const LINK_SOURCES = ['leetcode', 'codeforces', 'codechef', 'gfg'];
   function cleanLink(l, type) {
     if (!isObj(l) || !LINK_SOURCES.includes(l.src) || !['check', 'count'].includes(type)) return null;
     if (typeof l.user !== 'string' || !/^[A-Za-z0-9_.-]{1,40}$/.test(l.user)) return null;

@@ -1,8 +1,9 @@
 // =============================================================================
 // Lifelogs — activity sync (Supabase Edge Function, Deno)
 //
-// Fills in trackers linked to a coding profile (LeetCode or Codeforces):
-// a day counts when the profile has at least one accepted solve that day.
+// Fills in trackers linked to a coding profile (LeetCode, Codeforces, CodeChef
+// or GeeksforGeeks): a day counts when the profile has at least one accepted
+// solve that day.
 //
 // Callers
 // - pg_cron every 15 minutes (see supabase/activity.sql) with the x-cron-secret
@@ -18,11 +19,18 @@
 //   day you un-tick stays un-ticked unless you solve something new that day.
 // - Habit trackers get ticked; counter trackers get the number of problems
 //   solved that day (never lowered).
-// - Days: LeetCode days follow LeetCode's own calendar (UTC, so in India a day
-//   runs until 5:30 AM) — the same days its heatmap and streak show. Codeforces
-//   days use the tracker owner's time zone.
-// - History: up to a year back. LeetCode only shows exact times for the last 20
-//   accepted solves; older days come from its activity calendar (any submission).
+// - Days follow each site's own calendar, so they match its heatmap and streak:
+//   LeetCode = UTC (in India a day runs until 5:30 AM); CodeChef and
+//   GeeksforGeeks = India time. Codeforces has no calendar of its own, so it
+//   uses the tracker owner's time zone.
+// - History: up to a year back.
+//   LeetCode: exact times for the last 20 accepted solves; older days come from
+//   its activity calendar (any submission).
+//   CodeChef: exact times and verdicts for recent submissions; older days come
+//   from its activity calendar (any submission).
+//   GeeksforGeeks: the time each problem was solved (a re-solve of a problem
+//   you already solved doesn't count again).
+//   Codeforces: every submission with its verdict (official API).
 //
 // No secrets of its own: reuses REMINDER_CRON_SECRET (already set for reminders).
 // Deploy with JWT verification OFF (the function checks its own callers).
@@ -34,7 +42,7 @@ const env = (k: string) => DENO?.env.get(k) ?? '';
 const secret = (k: string) => env(k).trim().replace(/^[A-Z_]+\s*[=:]\s*/, '').replace(/^["']+|["']+$/g, '').trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export const SOURCES = ['leetcode', 'codeforces'];
+export const SOURCES = ['leetcode', 'codeforces', 'codechef', 'gfg'];
 export const LINKABLE_TYPES = ['check', 'count'];
 export const WINDOW_DAYS = 365;
 const RECHECK_MS = 55 * 60000;          // cron: each tracker about once an hour
@@ -42,6 +50,8 @@ const APP_RECHECK_MS = 2 * 60000;       // app-triggered: at most every 2 minute
 const CRON_BUDGET_MS = 45000;           // stop starting new checks after this
 const LC_RECENT = 20;                   // LeetCode returns at most 20 recent accepted solves
 const CF_PAGE = 500, CF_MAX_PAGES = 20, CF_GAP_MS = 2100;   // Codeforces: ~1 request / 2 s
+const CC_FIRST_PAGES = 2, CC_MAX_PAGES = 4, CC_GAP_MS = 3000; // CodeChef recent submissions (~12 per page); it rate-limits quickly
+const IST = 'Asia/Kolkata', IST_OFFSET_S = 330 * 60;
 
 export const validHandle = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(s);
 export function validTz(tz: unknown): string {
@@ -108,8 +118,8 @@ const LC_QUERY = `query lifelogs($u: String!, $n: Int!) {
   matchedUser(username: $u) { username submissionCalendar }
   recentAcSubmissionList(username: $u, limit: $n) { titleSlug timestamp }
 }`;
-/** LeetCode's day boundary is midnight UTC (its heatmap, streak and daily problem all use it). */
-export const sourceTz = (src: string, tz: string) => (src === 'leetcode' ? 'UTC' : tz);
+/** Each site's own day boundary: LeetCode = midnight UTC; CodeChef and GeeksforGeeks = midnight India time. */
+export const sourceTz = (src: string, tz: string) => (src === 'leetcode' ? 'UTC' : src === 'codechef' || src === 'gfg' ? IST : tz);
 export async function leetcode(user: string): Promise<Activity> {
   const tz = 'UTC';
   const { status, body } = await getJson('https://leetcode.com/graphql', {
@@ -146,16 +156,16 @@ export async function leetcode(user: string): Promise<Activity> {
   return c.done();
 }
 
-let cfNext = 0;   // shared pacing for Codeforces requests within one run
-async function cfGate() {
-  const wait = cfNext - Date.now();
-  cfNext = Math.max(Date.now(), cfNext) + CF_GAP_MS;
+const nextAt = new Map<string, number>();   // polite pacing per site within one run
+async function gate(site: string, gapMs: number) {
+  const at = nextAt.get(site) || 0, wait = at - Date.now();
+  nextAt.set(site, Math.max(Date.now(), at) + gapMs);
   if (wait > 0) await sleep(wait);
 }
 export async function codeforces(user: string, tz: string, sinceSec: number): Promise<Activity> {
   const c = collector();
   for (let page = 0, from = 1; page < CF_MAX_PAGES; page++, from += CF_PAGE) {
-    await cfGate();
+    await gate('codeforces', CF_GAP_MS);
     const { status, body } = await getJson(`https://codeforces.com/api/user.status?handle=${encodeURIComponent(user)}&from=${from}&count=${CF_PAGE}`);
     if (!body || body.status !== 'OK') {
       const comment = String(body && body.comment || `HTTP ${status}`);
@@ -176,6 +186,98 @@ export async function codeforces(user: string, tz: string, sinceSec: number): Pr
   return c.done();
 }
 
+/** India wall-clock time → unix seconds. */
+const istToUnix = (y: number, mo: number, d: number, h = 0, mi = 0, sec = 0) => Date.UTC(y, mo - 1, d, h, mi, sec) / 1000 - IST_OFFSET_S;
+/** CodeChef shows "08:35 PM 17/06/26" (India time), or "5 min ago" / "2 hours ago" for very recent ones. */
+export function codechefTime(s: string, nowSec: number): number | null {
+  let m = s.match(/(\d{1,2}):(\d{2})\s*([AP]M)\s+(\d{1,2})\/(\d{1,2})\/(\d{2,4})/i);
+  if (m) {
+    const h = (Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0);
+    let y = Number(m[6]); if (y < 100) y += 2000;
+    return istToUnix(y, Number(m[5]), Number(m[4]), h, Number(m[2]));
+  }
+  m = s.match(/(\d+)\s*(sec|min|hour|hr|day)/i);
+  if (m) return nowSec - Number(m[1]) * ({ sec: 1, min: 60, hour: 3600, hr: 3600, day: 86400 } as Record<string, number>)[m[2].toLowerCase()];
+  if (/just now/i.test(s)) return nowSec;
+  return null;
+}
+/** Rows of CodeChef's recent-submissions table: [time, problem, result]. */
+export function codechefRows(html: string): { time: string; problem: string; result: string }[] {
+  const out: { time: string; problem: string; result: string }[] = [];
+  for (const chunk of String(html || '').split(/<tr[\s>]/i).slice(1)) {
+    const tds = [...chunk.matchAll(/<td[^>]*title='([^']*)'/gi)].map((m) => m[1]);
+    const result = chunk.match(/<span[^>]*title='([^']*)'/i);
+    if (tds.length >= 2) out.push({ time: tds[0], problem: tds[1], result: result ? result[1].toLowerCase() : '' });
+  }
+  return out;
+}
+export async function codechef(user: string, sinceSec: number, first: boolean): Promise<Activity> {
+  const c = collector(), nowSec = Math.floor(Date.now() / 1000), u = encodeURIComponent(user);
+  let calendar: { date?: string; value?: number }[] | null = null;
+  const loadCalendar = async () => {
+    await gate('codechef', CC_GAP_MS);
+    let res: Response;
+    try { res = await fetch(`https://www.codechef.com/users/${u}`, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Lifelogs activity sync' } }); }
+    catch (err) { throw new SourceError('unreachable', String(err)); }
+    if (res.status >= 300 && res.status < 400 || res.status === 404) { await res.body?.cancel(); throw new SourceError('not_found'); }
+    if (!res.ok) { await res.body?.cancel(); throw new SourceError('unreachable', `HTTP ${res.status}`); }
+    const m = (await res.text()).match(/userDailySubmissionsStats\s*=\s*(\[[\s\S]*?\])\s*;/);
+    try { calendar = m ? JSON.parse(m[1]) : []; } catch { calendar = []; }
+  };
+  if (first) await loadCalendar();   // also tells us whether the user exists
+
+  let oldest = Infinity, reached = false;
+  for (let page = 0; page < (first ? CC_FIRST_PAGES : CC_MAX_PAGES); page++) {
+    await gate('codechef', CC_GAP_MS);
+    const { status, body } = await getJson(`https://www.codechef.com/recent/user?page=${page}&user_handle=${u}`);
+    if (!body || typeof body.content !== 'string') throw new SourceError('unreachable', `HTTP ${status}`);
+    const rows = codechefRows(body.content);
+    for (const r of rows) {
+      const sec = codechefTime(r.time, nowSec);
+      if (sec == null) continue;
+      if (sec < oldest) oldest = sec;
+      if (r.result === 'accepted') c.add(dayIn(sec, IST), r.problem || String(sec), sec);
+    }
+    if (!rows.length || oldest <= sinceSec || page + 1 >= Number(body.max_page || 0)) { reached = true; break; }
+  }
+  // Older days than the submissions we read: CodeChef's activity calendar (any submission).
+  if (!first && !reached) await loadCalendar();
+  if (calendar) {
+    const cutoff = oldest === Infinity ? '9999-12-31' : dayIn(oldest, IST);
+    for (const e of calendar as { date?: string; value?: number }[]) {
+      const m = String(e && e.date || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      if (!m || !(Number(e.value) > 0)) continue;
+      const day = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+      if (day < cutoff && !c.has(day)) c.add(day, 'calendar', istToUnix(Number(m[1]), Number(m[2]), Number(m[3])));
+    }
+  }
+  return c.done();
+}
+
+/** GeeksforGeeks: every solved problem with the time it was solved ("2026-01-05 21:25:20", India time). */
+export async function gfg(user: string): Promise<Activity> {
+  const { status, body } = await getJson('https://practiceapi.geeksforgeeks.org/api/v1/user/problems/submissions/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ handle: user, requestType: '', year: '', month: '' }),
+  });
+  if (!body || body.status !== 'success') {
+    const msg = String(body && body.message || `HTTP ${status}`);
+    throw new SourceError(/valid user|not found/i.test(msg) ? 'not_found' : 'unreachable', msg.slice(0, 200));
+  }
+  const c = collector();
+  for (const group of Object.values(body.result || {})) {
+    if (!group || typeof group !== 'object') continue;
+    for (const [id, p] of Object.entries(group as Record<string, { user_subtime?: string; slug?: string }>)) {
+      const m = String(p && p.user_subtime || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):?(\d{2})?/);
+      if (!m) continue;
+      const sec = istToUnix(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+      c.add(`${m[1]}-${m[2]}-${m[3]}`, (p && p.slug) || id, sec);
+    }
+  }
+  return c.done();
+}
+
 /** Public activity for a profile, limited to the last year (in the given time zone). */
 export async function collect(src: string, user: string, tz: string, sinceSec = 0, now = Date.now()): Promise<Activity> {
   tz = sourceTz(src, tz);
@@ -183,6 +285,8 @@ export async function collect(src: string, user: string, tz: string, sinceSec = 
   const floorSec = Math.floor(now / 1000) - (WINDOW_DAYS + 2) * 86400;
   const act = src === 'leetcode' ? await leetcode(user)
     : src === 'codeforces' ? await codeforces(user, tz, Math.max(sinceSec, floorSec))
+    : src === 'codechef' ? await codechef(user, Math.max(sinceSec, floorSec), !(sinceSec > 0))
+    : src === 'gfg' ? await gfg(user)
     : (() => { throw new SourceError('bad_request', 'unknown source'); })();
   const days: DayMap = {};
   for (const k of Object.keys(act.days).sort()) if (k >= first && k <= today) days[k] = act.days[k];
