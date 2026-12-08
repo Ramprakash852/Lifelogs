@@ -126,6 +126,6 @@ How it behaves:
 - A day counts when it has at least one **accepted** solve. Habits get ticked; counters get the number of problems solved that day (never lowered).
 - It only adds. A day you un-tick stays un-ticked unless you solve something new that day.
 - Signed in: checked about once an hour in the background (and right away when Lifelogs opens). Signed out: checked when Lifelogs opens.
-- LeetCode has no official API; Lifelogs reads the same public data its profile page shows, so it could break if LeetCode changes it. LeetCode shows exact times only for your last 20 accepted solves; older history comes from its activity calendar (UTC days, counts any submission). Codeforces uses its official API.
+- LeetCode has no official API; Lifelogs reads the same public data its profile page shows, so it could break if LeetCode changes it. LeetCode days follow LeetCode's own calendar (midnight UTC — 5:30 AM in India), so they match your LeetCode heatmap and streak. LeetCode shows exact times only for your last 20 accepted solves; older history comes from its activity calendar (counts any submission). Codeforces uses its official API and your own time zone.
 - Cost: about 2,900 function runs a month, well inside the free plan.
 

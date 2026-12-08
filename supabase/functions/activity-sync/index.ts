@@ -18,9 +18,11 @@
 //   day you un-tick stays un-ticked unless you solve something new that day.
 // - Habit trackers get ticked; counter trackers get the number of problems
 //   solved that day (never lowered).
-// - History: up to a year back. Days use the tracker owner's time zone. LeetCode
-//   only shows exact times for the last 20 accepted solves; older days come from
-//   its activity calendar (UTC days, any submission).
+// - Days: LeetCode days follow LeetCode's own calendar (UTC, so in India a day
+//   runs until 5:30 AM) — the same days its heatmap and streak show. Codeforces
+//   days use the tracker owner's time zone.
+// - History: up to a year back. LeetCode only shows exact times for the last 20
+//   accepted solves; older days come from its activity calendar (any submission).
 //
 // No secrets of its own: reuses REMINDER_CRON_SECRET (already set for reminders).
 // Deploy with JWT verification OFF (the function checks its own callers).
@@ -106,7 +108,10 @@ const LC_QUERY = `query lifelogs($u: String!, $n: Int!) {
   matchedUser(username: $u) { username submissionCalendar }
   recentAcSubmissionList(username: $u, limit: $n) { titleSlug timestamp }
 }`;
-export async function leetcode(user: string, tz: string): Promise<Activity> {
+/** LeetCode's day boundary is midnight UTC (its heatmap, streak and daily problem all use it). */
+export const sourceTz = (src: string, tz: string) => (src === 'leetcode' ? 'UTC' : tz);
+export async function leetcode(user: string): Promise<Activity> {
+  const tz = 'UTC';
   const { status, body } = await getJson('https://leetcode.com/graphql', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Referer: 'https://leetcode.com/' },
@@ -173,9 +178,10 @@ export async function codeforces(user: string, tz: string, sinceSec: number): Pr
 
 /** Public activity for a profile, limited to the last year (in the given time zone). */
 export async function collect(src: string, user: string, tz: string, sinceSec = 0, now = Date.now()): Promise<Activity> {
+  tz = sourceTz(src, tz);
   const today = dayIn(now / 1000, tz), first = addDays(today, -WINDOW_DAYS);
   const floorSec = Math.floor(now / 1000) - (WINDOW_DAYS + 2) * 86400;
-  const act = src === 'leetcode' ? await leetcode(user, tz)
+  const act = src === 'leetcode' ? await leetcode(user)
     : src === 'codeforces' ? await codeforces(user, tz, Math.max(sinceSec, floorSec))
     : (() => { throw new SourceError('bad_request', 'unknown source'); })();
   const days: DayMap = {};
@@ -223,7 +229,8 @@ export function linkOf(row: TrackerRow): Link | null {
   if (!SOURCES.includes(String(l.src)) || !validHandle(l.user)) return null;
   return { src: String(l.src), user: l.user, tz: validTz(l.tz) };
 }
-export const linkKey = (l: Link) => `${l.src}:${l.user.toLowerCase()}`;
+// The ":2" marks the day rule (LeetCode on UTC days); changing it re-fills linked trackers once.
+export const linkKey = (l: Link) => `${l.src}:${l.user.toLowerCase()}:2`;
 
 const linkedTrackers = (userId?: string) => rest(
   `pulse_items?select=user_id,key,data&kind=eq.tracker&deleted=is.false&data->link=not.is.null` +

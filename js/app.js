@@ -836,7 +836,8 @@
       user.placeholder = `${L.label} username or profile link`;
       const prev = existing && existing.link;
       const same = prev && prev.src === src.value && prev.user.toLowerCase() === parseHandle(src.value, user.value).toLowerCase();
-      hint.textContent = `${draft.type === 'count' ? `Counts the problems you solve each day on ${L.label}` : `Ticks each day you solve a problem on ${L.label}`} (accepted only). Your profile must be public.${same ? ' ' + linkStatusText(existing) : ''}`;
+      const dayRule = src.value === 'leetcode' ? ' Days match your LeetCode calendar (a day ends at midnight UTC).' : '';
+      hint.textContent = `${draft.type === 'count' ? `Counts the problems you solve each day on ${L.label}` : `Ticks each day you solve a problem on ${L.label}`} (accepted only). Your profile must be public.${dayRule}${same ? ' ' + linkStatusText(existing) : ''}`;
     };
     const sync = () => {
       $$('[data-show]', modal).forEach((f) => (f.hidden = !f.dataset.show.split(' ').includes(draft.type)));
@@ -2095,7 +2096,7 @@
     save(v) { try { localStorage.setItem(LINK_STATE_KEY, JSON.stringify(v)); } catch (_) {} },
   };
   const linksAvailable = () => !!(Y && Y.available);
-  const linkKeyOf = (l) => `${l.src}:${String(l.user).toLowerCase()}`;
+  const linkKeyOf = (l) => `${l.src}:${String(l.user).toLowerCase()}:2`;   // ":2" = LeetCode uses its own (UTC) days
   /** Accept a username, "@username" or a pasted profile link. */
   function parseHandle(src, input) {
     let s = String(input || '').trim();
