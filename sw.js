@@ -1,6 +1,6 @@
 /* Lifelogs service worker — offline-first app shell.
    Bump VERSION whenever you change any app file so clients pick up the update. */
-const VERSION = 'lifelogs-v1.5.1';
+const VERSION = 'lifelogs-v1.5.2';
 const SHELL = [
   './',
   './index.html',

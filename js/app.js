@@ -977,8 +977,6 @@
             <button class="btn btn--ghost btn--sm" data-action="import">${icon('upload')} Import</button></div></div>
           <div class="setting"><div class="setting__text"><strong>Spreadsheet</strong><span>Open in Excel, Numbers or Google Sheets</span></div>
             <button class="btn btn--ghost btn--sm" data-action="export-csv">${icon('download')} Export CSV</button></div>
-          <div class="setting"><div class="setting__text"><strong>Try sample data</strong><span>Explore Lifelogs with about 6 months of example data. Replaces what’s on this device.</span></div>
-            <button class="btn btn--ghost btn--sm" data-action="demo">${icon('sparkle')} Load sample data</button></div>
           <div class="setting"><div class="setting__text"><strong>Erase all data</strong><span>Deletes all trackers and entries. Settings are kept.</span></div>
             <button class="btn btn--danger btn--sm" data-action="erase">${icon('trash')} Erase</button></div>
         </section>
@@ -1062,22 +1060,6 @@
     const tp = S.TEMPLATES[i];
     const t = S.addTracker(Object.assign({ target: 1, unit: '', step: 1 }, tp));
     toast(`${t.icon} ${t.name} added`, { action: 'Edit', onAction: () => openEditor(S.tracker(t.id)) });
-  }
-
-  async function loadDemo() {
-    const has = S.state.trackers.length > 0;
-    if (has || signedIn()) {
-      const ok = await confirmDialog({ title: 'Load sample data?', message: has
-        ? (signedIn()
-          ? 'This replaces all trackers and entries <strong>in your account, on every device</strong>, with sample data. Export a backup first if you want to keep them.'
-          : 'This replaces all your current trackers and entries with sample data. Export a backup first if you want to keep them.')
-        : 'Sample data will be added to <strong>your account and every signed-in device</strong>. You can remove it any time with Settings → Erase.',
-      ok: has ? 'Replace with sample data' : 'Load sample data', danger: has });
-      if (!ok) return;
-    }
-    S.loadDemo();
-    selected = d.todayKey();
-    toast('✨ Sample data loaded. Have a look at Insights!');
   }
 
   /* ======================================================================
@@ -1356,11 +1338,9 @@
       case 'week-next': selected = minKey(d.addDays(selected, 7), d.todayKey()); render(); break;
       case 'go-today': selected = d.todayKey(); render(); break;
       case 'new-tracker': openEditor(); break;
-      case 'demo': loadDemo(); break;
       case 'timer-start': startTimer(t); break;
       case 'timer-stop': stopTimer(t); break;
       case 'timer-cancel': cancelTimer(t); break;
-      case 'reminder-test': testReminder(el); break;
 
       /* Insights */
       case 'range': ui.range = Number(el.dataset.value); render(); break;
@@ -1736,8 +1716,6 @@
         <label class="switch"><input type="checkbox" data-action="reminder-toggle" ${r.on ? 'checked' : ''}><span class="track"></span><span class="sr-only">Daily reminder</span></label></div>
       <div class="setting"><div class="setting__text"><strong>Time</strong><span>Your local time · ${esc(localTz())}</span></div>
         <input class="input input--time" type="time" data-action="reminder-time" value="${r.time}" aria-label="Reminder time" ${r.on ? '' : 'disabled'}></div>
-      ${r.on ? `<div class="setting"><div class="setting__text"><strong>Test it</strong><span>Sends a notification to your devices right now</span></div>
-        <button class="btn btn--ghost btn--sm" data-action="reminder-test">Send test</button></div>` : ''}
     </section>`;
   }
   async function toggleReminder(el) {
@@ -1770,40 +1748,6 @@
       toast(`Reminder moved to ${time}`);
     } catch (err) { console.warn('Lifelogs reminders:', err); toast('Couldn’t save the new time. Check your connection and try again.'); }
   }
-  async function testReminder(el) {
-    el.disabled = true;
-    try {
-      const { data, error } = await Y.client.functions.invoke('send-reminders', { body: { test: true, vapid: VAPID_KEY } });
-      if (error) throw error;
-      toast(testResultText(data || {}), { duration: 6000 });
-    } catch (err) {
-      console.warn('Lifelogs reminders:', err);
-      toast(await testErrorText(err), { duration: 9000 });
-    } finally { el.disabled = false; }
-  }
-  function testResultText(d) {
-    const rejected = Array.isArray(d.rejected) ? d.rejected : [];
-    if (d.sent) return `Test sent to ${d.sent === 1 ? '1 device' : d.sent + ' devices'}. It should arrive in a few seconds.`;
-    if (rejected.includes(403) || rejected.includes(401)) return 'The push service refused the reminder (403). The VAPID keys in Supabase don’t match the ones this device subscribed with. Fix the keys, then turn reminders off and on again.';
-    if (d.removed) return 'This device’s notification subscription had expired. Turn reminders off and on again, then send another test.';
-    if (rejected.length) return `The push service refused the reminder (${rejected.join(', ') || 'error'}). Check the send-reminders logs in Supabase.`;
-    return 'No devices are registered. Turn reminders off and on again.';
-  }
-  async function testErrorText(err) {
-    const res = err && err.context;
-    if (!res || typeof res.status !== 'number') return 'Couldn’t reach the reminder service. Check your connection and try again.';
-    let body = {};
-    try { body = await res.clone().json(); } catch { /* not JSON */ }
-    const code = body && body.error;
-    if (res.status === 404) return 'The reminder service isn’t set up yet. Deploy the send-reminders function in Supabase.';
-    if (res.status === 401) return 'Your sign-in couldn’t be confirmed. Sign out, sign in again and retry.';
-    if (code === 'vapid_missing') return 'Reminder setup: the VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY secrets are missing in Supabase.';
-    if (code === 'vapid_invalid') return 'Reminder setup: a VAPID secret in Supabase is malformed. Paste only the key itself, with no spaces, quotes or name.';
-    if (code === 'vapid_pair_mismatch') return 'Reminder setup: VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in Supabase aren’t a matching pair.';
-    if (code === 'vapid_app_mismatch') return 'Reminder setup: VAPID_PUBLIC_KEY in Supabase is different from vapidPublicKey in js/config.js. They must be the same key.';
-    return `The reminder service hit an error (${res.status}). Check Edge Functions → send-reminders → Logs in Supabase.`;
-  }
-
   /* ======================================================================
      PWA: install prompt + offline service worker
      ====================================================================== */

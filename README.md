@@ -15,7 +15,7 @@ Use it on a single device with no account at all, or **sign in to sync across al
 - **Daily reminders:** an optional push notification at your chosen time, only when something is still left to log (needs an account; see *Set up reminders*)
 - **Personalization:** light/dark/auto theme, 8 accent colors, comfortable/compact density, week start day, toggles for the daily insight, celebrations and haptics
 - **Accounts & live sync (optional):** email/password (or Google) sign-in through Supabase. Changes on one device show up on your others in real time. It keeps working offline and catches up when you reconnect.
-- **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, optional sample data (in Settings), erase
+- **Your data:** JSON backup/restore (move between devices), CSV export for Excel/Sheets, erase
 - **16 one-tap templates**, drag-and-drop reordering (mouse, touch or arrow keys), archive, delete with undo
 - **Keyboard shortcuts:** `1-4` switch pages, `←/→` change day, `T` today, `N` new tracker, `D` dark mode, `?` help
 
@@ -59,7 +59,7 @@ You only do this once (about 10 minutes). Every device then just signs in.
 - **Synced:** trackers, entries, and your name, accent color, week start, daily-insight and celebration settings. **Per-device:** theme (light/dark), density and haptics.
 - **First sign-in on a device that already has data:** Lifelogs asks whether to **merge** both or **use the account's data**.
 - **Signing out** removes the data from that device by default (good for shared devices); it stays safe in your account. Unsynced changes are flagged before you sign out.
-- **Erase all data** and **Load sample data** affect the account on every device while you're signed in, and Lifelogs warns you before doing either.
+- **Erase all data** affects the account on every device while you're signed in, and Lifelogs warns you before doing it.
 - Free Supabase projects may be paused after a long period of inactivity; you can restore yours from the dashboard.
 
 ## Use it on your phone
@@ -105,5 +105,5 @@ Reminders are sent by a small Supabase Edge Function on a schedule. One-time set
 3. **Function.** Supabase → Edge Functions → Deploy a new function → Via editor. Name it `send-reminders`, paste `supabase/functions/send-reminders/index.ts`, deploy. Then open the function's settings and turn **off** "Verify JWT" (the function checks its own callers).
    With the CLI instead: `supabase functions deploy send-reminders --no-verify-jwt`.
 4. **Database.** Open `supabase/reminders.sql`, replace `PASTE_REMINDER_CRON_SECRET_HERE` with your `REMINDER_CRON_SECRET`, and run it in the SQL Editor.
-5. **Try it.** In the app: Settings → Reminders → turn on → **Send test**. On iPhone, add Lifelogs to the Home Screen first.
+5. **Try it.** In the app: Settings → Reminders → turn on, set the time a few minutes ahead and leave something unlogged. The reminder arrives within 10 minutes of that time. On iPhone, add Lifelogs to the Home Screen first.
 
